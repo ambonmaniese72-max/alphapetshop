@@ -6,13 +6,14 @@
 ---
 
 ## 1. Tujuan & Prinsip Sistem
-- **Jenis Sistem:** Vertical ERP ringan untuk operasional **Retail & Klinik Hewan** (inspirasi: Kreloses).
-- **Prioritas Owner Saat Ini:** **Kasir (POS)** dan **Stock Opname** harus berjalan mulus terlebih dahulu, disusul **Komisi Grooming (5%)** dan **Absensi Karyawan**.
+- **Jenis Sistem:** Vertical ERP ringan untuk operasional **Retail & Klinik Hewan** (pengganti Majoo yang lebih fokus & sesuai alur toko).
+- **Prioritas Owner Saat Ini:** **Kasir (POS)** dan **Stock Opname** harus berjalan mulus terlebih dahulu, disusul **Komisi Grooming 5%**, **Shift Kasir**, **Void Nota**, dan **Absensi Karyawan**.
+- **Alur Pembayaran QRIS:** Menggunakan **QRIS Statis** dengan notifikasi otomatis di **Livin' by Mandiri** (kasir cek notif masuk, lalu selesaikan transaksi dengan metode `QRIS`). *Dynamic QRIS via Payment Gateway ditunda ke tahap lanjutan jika dibutuhkan.*
 - **Prinsip Arsitektur:**
-  - Modular per fitur (1 view = 1 tanggung jawab, tanpa file raksasa).
+  - Modular per fitur (1 view = 1 tanggung jawab, batas aman ~200–350 baris per file).
   - Clean UI (Light: putih–biru muda–kuning | Dark: charcoal netral–biru muda, tanpa *AI slop*).
   - Bilingual (`ID / EN`) via `src/composables/useI18n.ts`.
-  - Ringan di perangkat kasir (pagination katalog, ikon kategori `lucide-vue-next` tanpa load ratusan foto).
+  - Ringan di perangkat kasir (pagination katalog, ikon kategori `lucide-vue-next`).
 
 ---
 
@@ -34,11 +35,12 @@
 - `services` — `id`, `category` (`clinic` | `grooming` | `hotel`), `name`, `price`, `is_active`
 - `owners` & `pets` — Data klien dan hewan peliharaan
 - `medical_visits` & `visit_medicines` — Rekam medis dan pemakaian obat pecahan
-- `invoices` — `id`, `owner_id`, `visit_id`, `total_amount`, `status` (`draft` | `unpaid` | `paid`), `payment_method`, `paid_at`, `created_by`, `created_at`, `customer_name`
+- `invoices` — `id`, `owner_id`, `visit_id`, `total_amount`, `status` (`draft` | `unpaid` | `paid` | `void`), `payment_method`, `paid_at`, `created_by`, `created_at`, `customer_name`
 - `invoice_items` — `id`, `invoice_id`, `item_type` (`retail` | `medicine` | `service`), `reference_id`, `description`, `qty`, `unit_price`, `subtotal` *(rencana tambah: `staff_id`, `commission_rate`, `commission_amount`)*
 - `stock_movements` — Ledger audit pergerakan stok (`sale`, `opname_adjustment`, `restock`, `return`, `damage`)
 - *(Rencana Fase 3)* `employees` — `id`, `name`, `role` (`owner` | `admin` | `doctor` | `cashier` | `groomer`), `is_active`
 - *(Rencana Fase 3)* `attendances` — `id`, `employee_id`, `date`, `check_in`, `check_out`, `status` (`hadir` | `izin` | `sakit` | `alpha`), `notes`
+- *(Rencana Fase 3)* `cashier_shifts` — `id`, `opened_by`, `opening_cash`, `expected_cash`, `actual_cash`, `opened_at`, `closed_at`, `notes`
 
 ---
 
@@ -57,25 +59,19 @@
 - [x] Optimasi POS: pagination 24 item + `Load More`, ikon kategori, clamp stok minimal `0`.
 - [x] Struk lengkap: **PDF A5**, **Gambar (PNG)**, **WA Gambar**, **WA Teks**, dan **Print**.
 - [x] Atomic Checkout via RPC `process_pos_checkout` (insert invoice + items + potong stok + log `stock_movements`).
-- [ ] **Verifikasi staging** (`/billing/pos`, `/billing/drafts`, `/billing/history`).
-- [ ] **Stock Opname di `/products`:**
-  - Tabel daftar produk & obat dengan pencarian nama/SKU + filter kategori/tab.
-  - Edit cepat stok fisik (`current_stock`), harga jual (`selling_price`), harga modal (`cost_price`), dan `min_stock`.
-  - Filter / badge **Stok Habis (`= 0`)** dan **Stok Menipis (`<= min_stock`)**.
-  - Log otomatis ke `stock_movements` saat ada penyesuaian opname.
-  - Tombol **Export CSV** untuk arsip fisik.
+- [x] Alur pembayaran **QRIS Statis** (cek notif otomatis di **Livin' by Mandiri**, lalu klik selesai metode `QRIS`).
+- [x] Pecah `ProductsView.vue` menjadi komponen modular (`ProductFormModal.vue`, `StockOpnameModal.vue`).
+- [x] **Stock Opname di `/products`:** Filter stok habis/menipis, log otomatis ke `stock_movements`, dan **Export CSV**.
+- [ ] Rapikan data stok minus bawaan Majoo (contoh: `RTL-0001 Alas kandang`) lewat Stock Opname.
+- [ ] **Void / Batalkan Nota** di `/billing/history` (otomatis mengembalikan stok & catat `stock_movements`).
+- [ ] **Buka / Tutup Shift Kasir** (modal awal laci vs rekap kas fisik saat tutup toko).
 
-### Fase 3 — Karyawan, Komisi Grooming 5% & Absensi [TAMBAHAN BARU]
+### Fase 3 — Karyawan, Komisi Grooming 5% & Absensi [BERIKUTNYA]
+- [ ] Menu baru di grup **MANAJEMEN → Karyawan & Absensi** (collapsible dropdown).
 - [ ] **Master Karyawan (`employees`):** Daftar nama karyawan & role (`groomer`, `cashier`, `doctor`, `admin`).
-- [ ] **Komisi Grooming 5% di POS:**
-  - Saat kasir memilih jasa kategori `grooming`, muncul pilihan **nama groomer**.
-  - Sistem otomatis menghitung **komisi 5%** dari subtotal jasa grooming (`commission_amount = subtotal * 0.05`).
-  - Disimpan di `invoice_items` (`staff_id`, `commission_rate`, `commission_amount`).
-- [ ] **Rekap Komisi Grooming:** Laporan bulanan/harian total transaksi & komisi 5% per nama groomer.
-- [ ] **Sistem Absensi (`/attendance`):**
-  - Check-in / Check-out harian per karyawan dengan timestamp.
-  - Input status khusus (`hadir`, `izin`, `sakit`, `alpha`) + catatan.
-  - Rekap absensi bulanan & Export CSV (bisa digabung dengan rekap komisi grooming).
+- [ ] **Komisi Grooming 5% di POS:** Pilih nama groomer saat jasa kategori `grooming` masuk keranjang → hitung otomatis 5% & simpan ke `invoice_items`.
+- [ ] **Rekap Komisi Grooming:** Laporan harian/bulanan total transaksi & komisi 5% per nama groomer.
+- [ ] **Sistem Absensi (`/attendance`):** Check-in / Check-out harian, status (`hadir`, `izin`, `sakit`, `alpha`), dan Export CSV.
 
 ### Fase 4 — Keuangan & Dashboard Operasional [TERJADWAL]
 - [ ] **`/finance`:** Rekap penjualan per periode, metode bayar, estimasi **laba kotor**, piutang (`unpaid`), dan Export CSV/Excel.
@@ -85,10 +81,11 @@
 - [ ] **`/clients`:** CRUD `owners` & `pets` + nomor WhatsApp terintegrasi ke POS.
 - [ ] **`/medical`:** Form kunjungan (`medical_visits`), pemakaian obat pecahan (`visit_medicines`), dan tombol **Kirim ke Kasir**.
 
-### Fase 6 — Keamanan & Go-Live [TERJADWAL]
+### Fase 6 — Keamanan, Go-Live & Pengembangan Lanjutan [TERJADWAL]
 - [ ] Sistem Auth karyawan dengan role (Owner/Admin, Dokter, Kasir, Groomer).
 - [ ] Aktifkan kembali Row Level Security (RLS) di Supabase.
 - [ ] Audit log `created_by` & jadwal backup database.
+- [ ] *(Opsional lanjutan)* Integrasi **Dynamic QRIS / Payment Gateway** (Midtrans/Xendit) jika toko membutuhkan auto-verifikasi tanpa cek HP.
 
 ---
 
