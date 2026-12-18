@@ -1,9 +1,11 @@
 ﻿<script setup lang="ts">
+import { ref } from 'vue'
 import type { CartItem } from '@/types/database'
 import { useReceiptPdf, type ReceiptData } from '@/composables/useReceiptPdf'
+import { useReceiptImage } from '@/composables/useReceiptImage'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { CheckCircle2, Printer, FileDown, MessageCircle } from 'lucide-vue-next'
+import { CheckCircle2, Printer, FileDown, MessageCircle, ImageDown, Share2 } from 'lucide-vue-next'
 
 export interface CompletedInvoice {
   id: string
@@ -28,6 +30,8 @@ const emit = defineEmits<{
 }>()
 
 const { downloadInvoicePdf, buildWhatsAppUrl } = useReceiptPdf()
+const { downloadReceiptImage, shareReceiptImageToWhatsApp } = useReceiptImage()
+const notice = ref('')
 
 const formatIDR = (val: number) =>
   new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(val)
@@ -56,6 +60,22 @@ const handleDownloadPdf = () => {
   downloadInvoicePdf(toReceiptData(props.invoice))
 }
 
+const handleDownloadImage = async () => {
+  if (!props.invoice) return
+  await downloadReceiptImage(props.invoice)
+  notice.value = 'Gambar struk berhasil diunduh.'
+  setTimeout(() => (notice.value = ''), 2500)
+}
+
+const handleShareImageWa = async () => {
+  if (!props.invoice) return
+  const result = await shareReceiptImageToWhatsApp(props.invoice)
+  if (result === 'copied') {
+    notice.value = 'Gambar tersalin! Tinggal Ctrl + V di chat WhatsApp.'
+    setTimeout(() => (notice.value = ''), 4000)
+  }
+}
+
 const handleSendWhatsApp = () => {
   if (!props.invoice) return
   const url = buildWhatsAppUrl(toReceiptData(props.invoice))
@@ -70,7 +90,7 @@ const printReceipt = () => window.print()
     <Card class="w-full max-w-sm bg-background border-border print:border-0 print:shadow-none print:max-w-full">
       <CardHeader class="text-center pb-2 border-b border-dashed border-border">
         <div class="flex justify-center mb-2 print:hidden">
-          <CheckCircle2 class="h-8 w-8" />
+          <CheckCircle2 class="h-8 w-8 text-primary" />
         </div>
         <CardTitle class="text-base font-bold">ALPHA PET SHOP</CardTitle>
         <p class="text-xs text-muted-foreground">Dukuh Kupang Barat, Surabaya</p>
@@ -118,14 +138,26 @@ const printReceipt = () => window.print()
 
         <p class="text-center text-[11px] text-muted-foreground pt-2">Thank you for visiting Alpha Pet Shop.</p>
 
+        <p v-if="notice" class="text-center text-[11px] font-medium text-primary bg-secondary rounded-md py-1.5 px-2 print:hidden">
+          {{ notice }}
+        </p>
+
         <div class="grid grid-cols-2 gap-2 pt-2 print:hidden">
           <Button variant="outline" size="sm" class="gap-1.5" @click="handleDownloadPdf">
             <FileDown class="h-3.5 w-3.5" />
             <span>PDF</span>
           </Button>
+          <Button variant="outline" size="sm" class="gap-1.5" @click="handleDownloadImage">
+            <ImageDown class="h-3.5 w-3.5" />
+            <span>Gambar (PNG)</span>
+          </Button>
+          <Button variant="outline" size="sm" class="gap-1.5" @click="handleShareImageWa">
+            <Share2 class="h-3.5 w-3.5" />
+            <span>WA Gambar</span>
+          </Button>
           <Button variant="outline" size="sm" class="gap-1.5" @click="handleSendWhatsApp">
             <MessageCircle class="h-3.5 w-3.5" />
-            <span>WhatsApp</span>
+            <span>WA Teks</span>
           </Button>
           <Button variant="outline" size="sm" class="gap-1.5" @click="printReceipt">
             <Printer class="h-3.5 w-3.5" />

@@ -18,9 +18,7 @@ import { RefreshCw, ArrowRight, Trash2 } from 'lucide-vue-next'
 
 interface InvoiceRow {
   id: string
-  invoice_number: string
   customer_name: string | null
-  customer_phone: string | null
   status: string
   total_amount: number
   created_at: string
@@ -40,7 +38,7 @@ const text = computed(() =>
         subtitle: 'Unpaid invoices from medical visits and held transactions.',
         refresh: 'Refresh',
         empty: 'No draft or unpaid invoices found.',
-        colNo: 'Invoice No.',
+        colNo: 'Invoice ID',
         colCustomer: 'Customer',
         colStatus: 'Status',
         colTotal: 'Total',
@@ -55,7 +53,7 @@ const text = computed(() =>
         subtitle: 'Daftar tagihan belum lunas dari rekam medis dan transaksi yang ditahan.',
         refresh: 'Muat Ulang',
         empty: 'Tidak ada tagihan draft atau belum lunas.',
-        colNo: 'No. Invoice',
+        colNo: 'ID Invoice',
         colCustomer: 'Pelanggan',
         colStatus: 'Status',
         colTotal: 'Total',
@@ -66,6 +64,8 @@ const text = computed(() =>
         confirmDelete: 'Hapus draft tagihan ini?',
       }
 )
+
+const shortInv = (id: string) => `INV-${id.slice(0, 8).toUpperCase()}`
 
 const formatRp = (val: number) =>
   new Intl.NumberFormat('id-ID', {
@@ -88,7 +88,7 @@ const fetchDrafts = async () => {
   errorMsg.value = ''
   const { data, error } = await supabase
     .from('invoices')
-    .select('id, invoice_number, customer_name, customer_phone, status, total_amount, created_at')
+    .select('id, customer_name, status, total_amount, created_at')
     .in('status', ['draft', 'unpaid'])
     .order('created_at', { ascending: false })
 
@@ -106,6 +106,7 @@ const openInPos = (id: string) => {
 
 const deleteDraft = async (id: string) => {
   if (!confirm(text.value.confirmDelete)) return
+  await supabase.from('invoice_items').delete().eq('invoice_id', id)
   const { error } = await supabase.from('invoices').delete().eq('id', id)
   if (!error) {
     invoices.value = invoices.value.filter((i) => i.id !== id)
@@ -153,11 +154,8 @@ onMounted(fetchDrafts)
             </TableHeader>
             <TableBody>
               <TableRow v-for="inv in invoices" :key="inv.id">
-                <TableCell class="font-medium">{{ inv.invoice_number }}</TableCell>
-                <TableCell>
-                  <div>{{ inv.customer_name || text.walkIn }}</div>
-                  <div v-if="inv.customer_phone" class="text-xs text-muted-foreground">{{ inv.customer_phone }}</div>
-                </TableCell>
+                <TableCell class="font-mono text-xs font-medium">{{ shortInv(inv.id) }}</TableCell>
+                <TableCell>{{ inv.customer_name || text.walkIn }}</TableCell>
                 <TableCell>
                   <Badge variant="outline" class="uppercase text-[11px] bg-accent text-accent-foreground border-border">
                     {{ inv.status }}

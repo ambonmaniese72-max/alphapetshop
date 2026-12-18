@@ -1,17 +1,33 @@
 ﻿<script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import { supabase } from '@/lib/supabase'
 import type { RetailProduct, ClinicMedicine, ServiceItem, CartItem, Invoice } from '@/types/database'
 import ReceiptModal, { type CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Search, Plus, Minus, Trash2, X, ReceiptText, PauseCircle } from 'lucide-vue-next'
+import {
+  Search,
+  Plus,
+  Minus,
+  Trash2,
+  X,
+  ReceiptText,
+  PauseCircle,
+  Package,
+  Pill,
+  Scissors,
+} from 'lucide-vue-next'
 
 type CatalogTab = 'retail' | 'medicine' | 'service'
 
+const PAGE_SIZE = 24
+const route = useRoute()
+
 const catalogTab = ref<CatalogTab>('retail')
 const searchQuery = ref('')
+const visibleCount = ref(PAGE_SIZE)
 const loading = ref(false)
 const saving = ref(false)
 const errorMsg = ref<string | null>(null)
@@ -32,8 +48,14 @@ const paymentMethod = ref<'cash' | 'qris' | 'transfer' | 'card'>('cash')
 const amountReceived = ref<number>(0)
 const completedInvoice = ref<CompletedInvoice | null>(null)
 
+watch([catalogTab, searchQuery], () => {
+  visibleCount.value = PAGE_SIZE
+})
+
 const formatIDR = (val: number) =>
   new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(val)
+
+const safeStock = (val: number) => Math.max(0, Number(val || 0))
 
 const fetchAll = async () => {
   loading.value = true
@@ -54,6 +76,12 @@ const fetchAll = async () => {
     clinicMedicines.value = (mRes.data ?? []) as ClinicMedicine[]
     services.value = (sRes.data ?? []) as ServiceItem[]
     unpaidInvoices.value = (invRes.data ?? []) as Invoice[]
+
+    const queryInvId = route.query.invoice_id as string | undefined
+    if (queryInvId) {
+      const target = unpaidInvoices.value.find((i) => i.id === queryInvId)
+      if (target) await loadDraftInvoice(target)
+    }
   } catch (err: any) {
     errorMsg.value = err.message || 'Failed to load catalog'
   } finally {
@@ -63,7 +91,9 @@ const fetchAll = async () => {
 
 const filteredRetail = computed(() => {
   const q = searchQuery.value.toLowerCase().trim()
-  return q ? retailProducts.value.filter((p) => p.name.toLowerCase().includes(q) || (p.sku ?? '').toLowerCase().includes(q)) : retailProducts.value
+  return q
+    ? retailProducts.value.filter((p) => p.name.toLowerCase().includes(q) || (p.sku ?? '').toLowerCase().includes(q))
+    : retailProducts.value
 })
 const filteredMedicines = computed(() => {
   const q = searchQuery.value.toLowerCase().trim()
@@ -73,6 +103,18 @@ const filteredServices = computed(() => {
   const q = searchQuery.value.toLowerCase().trim()
   return q ? services.value.filter((s) => s.name.toLowerCase().includes(q)) : services.value
 })
+
+const pagedRetail = computed(() => filteredRetail.value.slice(0, visibleCount.value))
+const pagedMedicines = computed(() => filteredMedicines.value.slice(0, visibleCount.value))
+const pagedServices = computed(() => filteredServices.value.slice(0, visibleCount.value))
+
+const activeTotalCount = computed(() => {
+  if (catalogTab.value === 'retail') return filteredRetail.value.length
+  if (catalogTab.value === 'medicine') return filteredMedicines.value.length
+  return filteredServices.value.length
+})
+
+const hasMore = computed(() => visibleCount.value < activeTotalCount.value)
 
 const addToCart = (item: Omit<CartItem, 'qty' | 'subtotal'>, defaultQty = 1) => {
   const existing = cart.value.find((c) => c.item_type === item.item_type && c.reference_id === item.reference_id)
@@ -258,47 +300,70 @@ onMounted(fetchAll)
           </div>
           <div class="relative w-full sm:w-64">
             <Search class="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="searchQuery" placeholder="Search item..." class="pl-9" />
+            <Input v-model="searchQuery" placeholder="Search name or SKU..." class="pl-9" />
           </div>
         </div>
 
         <div v-if="loading" class="text-sm text-muted-foreground py-8">Loading catalog...</div>
 
-        <div v-else-if="catalogTab === 'retail'" class="grid grid-cols-2 sm:grid-cols-3 gap-3">
-          <button
-            v-for="item in filteredRetail" :key="item.id"
-            @click="addToCart({ item_type: 'retail', reference_id: item.id, description: item.name, unit: item.unit, unit_price: item.selling_price }, 1)"
-            class="text-left rounded-lg border border-border p-3 hover:bg-muted/50 transition-colors space-y-1"
-          >
-            <p class="font-medium text-sm line-clamp-2">{{ item.name }}</p>
-            <p class="text-xs text-muted-foreground">Stock: {{ item.current_stock }} {{ item.unit }}</p>
-            <p class="text-sm font-semibold pt-1">{{ formatIDR(item.selling_price) }}</p>
-          </button>
-        </div>
+        <template v-else>
+          <div v-if="catalogTab === 'retail'" class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <button
+              v-for="item in pagedRetail" :key="item.id"
+              @click="addToCart({ item_type: 'retail', reference_id: item.id, description: item.name, unit: item.unit, unit_price: item.selling_price }, 1)"
+              class="text-left rounded-lg border border-border bg-card p-3 hover:border-primary/60 hover:bg-muted/50 transition-colors space-y-1.5"
+            >
+              <div class="flex items-start justify-between gap-2">
+                <div class="h-7 w-7 rounded-md bg-secondary text-secondary-foreground flex items-center justify-center shrink-0">
+                  <Package class="h-4 w-4" />
+                </div>
+                <span class="text-[10px] font-mono text-muted-foreground">{{ item.sku }}</span>
+              </div>
+              <p class="font-medium text-sm line-clamp-2 pt-0.5">{{ item.name }}</p>
+              <p class="text-xs text-muted-foreground">Stock: {{ safeStock(item.current_stock) }} {{ item.unit }}</p>
+              <p class="text-sm font-semibold pt-0.5 text-primary">{{ formatIDR(item.selling_price) }}</p>
+            </button>
+          </div>
 
-        <div v-else-if="catalogTab === 'medicine'" class="grid grid-cols-2 sm:grid-cols-3 gap-3">
-          <button
-            v-for="item in filteredMedicines" :key="item.id"
-            @click="addToCart({ item_type: 'medicine', reference_id: item.id, description: item.name, unit: item.base_unit, unit_price: item.unit_price }, 0.5)"
-            class="text-left rounded-lg border border-border p-3 hover:bg-muted/50 transition-colors space-y-1"
-          >
-            <p class="font-medium text-sm line-clamp-2">{{ item.name }}</p>
-            <p class="text-xs text-muted-foreground">Stock: {{ item.current_stock }} {{ item.base_unit }}</p>
-            <p class="text-sm font-semibold pt-1">{{ formatIDR(item.unit_price) }} / {{ item.base_unit }}</p>
-          </button>
-        </div>
+          <div v-else-if="catalogTab === 'medicine'" class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <button
+              v-for="item in pagedMedicines" :key="item.id"
+              @click="addToCart({ item_type: 'medicine', reference_id: item.id, description: item.name, unit: item.base_unit, unit_price: item.unit_price }, 0.5)"
+              class="text-left rounded-lg border border-border bg-card p-3 hover:border-primary/60 hover:bg-muted/50 transition-colors space-y-1.5"
+            >
+              <div class="h-7 w-7 rounded-md bg-secondary text-secondary-foreground flex items-center justify-center">
+                <Pill class="h-4 w-4" />
+              </div>
+              <p class="font-medium text-sm line-clamp-2 pt-0.5">{{ item.name }}</p>
+              <p class="text-xs text-muted-foreground">Stock: {{ safeStock(item.current_stock) }} {{ item.base_unit }}</p>
+              <p class="text-sm font-semibold pt-0.5 text-primary">{{ formatIDR(item.unit_price) }} / {{ item.base_unit }}</p>
+            </button>
+          </div>
 
-        <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-3">
-          <button
-            v-for="item in filteredServices" :key="item.id"
-            @click="addToCart({ item_type: 'service', reference_id: item.id, description: item.name, unit: 'service', unit_price: item.price }, 1)"
-            class="text-left rounded-lg border border-border p-3 hover:bg-muted/50 transition-colors space-y-1"
-          >
-            <p class="font-medium text-sm line-clamp-2">{{ item.name }}</p>
-            <p class="text-xs capitalize text-muted-foreground">{{ item.category }}</p>
-            <p class="text-sm font-semibold pt-1">{{ formatIDR(item.price) }}</p>
-          </button>
-        </div>
+          <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <button
+              v-for="item in pagedServices" :key="item.id"
+              @click="addToCart({ item_type: 'service', reference_id: item.id, description: item.name, unit: 'service', unit_price: item.price }, 1)"
+              class="text-left rounded-lg border border-border bg-card p-3 hover:border-primary/60 hover:bg-muted/50 transition-colors space-y-1.5"
+            >
+              <div class="h-7 w-7 rounded-md bg-accent text-accent-foreground flex items-center justify-center">
+                <Scissors class="h-4 w-4" />
+              </div>
+              <p class="font-medium text-sm line-clamp-2 pt-0.5">{{ item.name }}</p>
+              <p class="text-xs capitalize text-muted-foreground">{{ item.category }}</p>
+              <p class="text-sm font-semibold pt-0.5 text-primary">{{ formatIDR(item.price) }}</p>
+            </button>
+          </div>
+
+          <div v-if="hasMore" class="flex flex-col items-center gap-1 pt-2">
+            <Button variant="outline" size="sm" @click="visibleCount += PAGE_SIZE">
+              Load More ({{ activeTotalCount - visibleCount }} remaining)
+            </Button>
+          </div>
+          <p v-else class="text-center text-xs text-muted-foreground pt-1">
+            Showing {{ activeTotalCount }} items
+          </p>
+        </template>
       </div>
 
       <Card class="h-fit sticky top-6">
