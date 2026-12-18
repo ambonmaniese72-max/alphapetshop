@@ -26,3 +26,11 @@ dist-ssr
 data_clean/
 clean_majoo.cjs
 *.xlsx
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Local data scripts
+clean_produk_lengkap.cjs
