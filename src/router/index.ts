@@ -20,8 +20,24 @@ const router = createRouter({
     },
     {
       path: '/billing',
-      name: 'billing',
-      component: () => import('@/views/BillingView.vue'),
+      redirect: '/billing/pos',
+      children: [
+        {
+          path: 'pos',
+          name: 'billing-pos',
+          component: () => import('@/views/billing/BillingPosView.vue'),
+        },
+        {
+          path: 'drafts',
+          name: 'billing-drafts',
+          component: () => import('@/views/billing/BillingDraftsView.vue'),
+        },
+        {
+          path: 'history',
+          name: 'billing-history',
+          component: () => import('@/views/billing/BillingHistoryView.vue'),
+        },
+      ],
     },
     {
       path: '/products',

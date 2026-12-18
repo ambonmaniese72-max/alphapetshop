@@ -1,5 +1,5 @@
 ﻿<script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   LayoutDashboard,
@@ -10,35 +10,79 @@ import {
   Wallet,
   Sun,
   Moon,
+  ChevronDown,
+  Languages,
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
+import { useI18n } from '@/composables/useI18n'
+
+interface NavChild {
+  to: string
+  label: string
+}
+
+interface NavItem {
+  to: string
+  label: string
+  icon: any
+  children?: NavChild[]
+}
 
 const route = useRoute()
+const { locale, toggleLocale, t } = useI18n()
 const isDark = ref(false)
+const openMenus = ref<Record<string, boolean>>({
+  '/billing': route.path.startsWith('/billing'),
+})
+
+watch(
+  () => route.path,
+  (path) => {
+    if (path.startsWith('/billing')) openMenus.value['/billing'] = true
+  }
+)
+
+const toggleMenu = (key: string) => {
+  openMenus.value[key] = !openMenus.value[key]
+}
+
+const isParentActive = (item: NavItem) => {
+  if (item.children) return route.path.startsWith(item.to)
+  return route.path === item.to
+}
 
 const toggleTheme = () => {
   isDark.value = !isDark.value
   document.documentElement.classList.toggle('dark', isDark.value)
 }
 
-const operationNav = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/clients', label: 'Clients & Pets', icon: Users },
-  { to: '/medical', label: 'Medical Records', icon: Stethoscope },
-  { to: '/billing', label: 'Sales / Billing', icon: ReceiptText },
-]
+const operationNav = computed<NavItem[]>(() => [
+  { to: '/', label: t.value.dashboard, icon: LayoutDashboard },
+  { to: '/clients', label: t.value.clients, icon: Users },
+  { to: '/medical', label: t.value.medical, icon: Stethoscope },
+  {
+    to: '/billing',
+    label: t.value.billing,
+    icon: ReceiptText,
+    children: [
+      { to: '/billing/pos', label: t.value.billingPos },
+      { to: '/billing/drafts', label: t.value.billingDrafts },
+      { to: '/billing/history', label: t.value.billingHistory },
+    ],
+  },
+])
 
-const managementNav = [
-  { to: '/products', label: 'Products & Services', icon: Package },
-  { to: '/finance', label: 'Finance', icon: Wallet },
-]
+const managementNav = computed<NavItem[]>(() => [
+  { to: '/products', label: t.value.products, icon: Package },
+  { to: '/finance', label: t.value.finance, icon: Wallet },
+])
 
-const mobileNav = [
+const mobileNav = computed(() => [
   { to: '/', label: 'Home', icon: LayoutDashboard },
   { to: '/medical', label: 'Medical', icon: Stethoscope },
-  { to: '/billing', label: 'Billing', icon: ReceiptText },
+  { to: '/billing/pos', label: 'Billing', icon: ReceiptText },
   { to: '/products', label: 'Products', icon: Package },
-]
+])
 </script>
 
 <template>
@@ -54,30 +98,62 @@ const mobileNav = [
         <div class="space-y-4">
           <div class="space-y-1">
             <p class="px-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Operations
+              {{ t.operations }}
             </p>
-            <RouterLink
-              v-for="item in operationNav"
-              :key="item.to"
-              :to="item.to"
-              class="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors"
-              :class="route.path === item.to ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
-            >
-              <component :is="item.icon" class="h-4 w-4" />
-              <span>{{ item.label }}</span>
-            </RouterLink>
+
+            <div v-for="item in operationNav" :key="item.to" class="space-y-1">
+              <template v-if="item.children">
+                <button
+                  type="button"
+                  class="w-full flex items-center justify-between gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors"
+                  :class="isParentActive(item) ? 'bg-secondary text-secondary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
+                  @click="toggleMenu(item.to)"
+                >
+                  <span class="flex items-center gap-3">
+                    <component :is="item.icon" class="h-4 w-4" />
+                    <span>{{ item.label }}</span>
+                  </span>
+                  <ChevronDown
+                    class="h-4 w-4 transition-transform duration-200"
+                    :class="openMenus[item.to] ? 'rotate-180' : ''"
+                  />
+                </button>
+
+                <div v-show="openMenus[item.to]" class="ml-4 pl-3 border-l border-border space-y-1">
+                  <RouterLink
+                    v-for="child in item.children"
+                    :key="child.to"
+                    :to="child.to"
+                    class="block rounded-md px-3 py-1.5 text-sm transition-colors"
+                    :class="route.path === child.to ? 'bg-primary text-primary-foreground font-medium' : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
+                  >
+                    {{ child.label }}
+                  </RouterLink>
+                </div>
+              </template>
+
+              <RouterLink
+                v-else
+                :to="item.to"
+                class="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors"
+                :class="isParentActive(item) ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
+              >
+                <component :is="item.icon" class="h-4 w-4" />
+                <span>{{ item.label }}</span>
+              </RouterLink>
+            </div>
           </div>
 
           <div class="space-y-1 pt-2 border-t border-border">
             <p class="px-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Management
+              {{ t.management }}
             </p>
             <RouterLink
               v-for="item in managementNav"
               :key="item.to"
               :to="item.to"
               class="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors"
-              :class="route.path === item.to ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
+              :class="isParentActive(item) ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
             >
               <component :is="item.icon" class="h-4 w-4" />
               <span>{{ item.label }}</span>
@@ -86,10 +162,16 @@ const mobileNav = [
         </div>
       </div>
 
-      <Button variant="outline" size="sm" class="w-full justify-start gap-2" @click="toggleTheme">
-        <component :is="isDark ? Sun : Moon" class="h-4 w-4" />
-        <span>{{ isDark ? 'Light Mode' : 'Dark Mode' }}</span>
-      </Button>
+      <div class="flex gap-2">
+        <Button variant="outline" size="sm" class="flex-1 justify-start gap-2" @click="toggleTheme">
+          <component :is="isDark ? Sun : Moon" class="h-4 w-4" />
+          <span>{{ isDark ? t.lightMode : t.darkMode }}</span>
+        </Button>
+        <Button variant="outline" size="sm" class="px-2.5 gap-1.5 font-semibold" @click="toggleLocale">
+          <Languages class="h-4 w-4" />
+          <span>{{ locale.toUpperCase() }}</span>
+        </Button>
+      </div>
     </aside>
 
     <!-- Main Content -->
@@ -104,7 +186,7 @@ const mobileNav = [
         :key="item.to"
         :to="item.to"
         class="flex flex-col items-center gap-1 px-3 py-1 rounded-md text-xs"
-        :class="route.path === item.to ? 'text-foreground font-semibold' : 'text-muted-foreground'"
+        :class="route.path.startsWith(item.to) && (item.to !== '/' || route.path === '/') ? 'text-primary font-semibold' : 'text-muted-foreground'"
       >
         <component :is="item.icon" class="h-5 w-5" />
         <span>{{ item.label }}</span>
