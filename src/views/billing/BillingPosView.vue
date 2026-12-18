@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { supabase } from '@/lib/supabase'
 import type { RetailProduct, ClinicMedicine, ServiceItem, CartItem, Invoice } from '@/types/database'
 import ReceiptModal, { type CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
+import CashierShiftModal, { type CashierShift } from '@/components/billing/CashierShiftModal.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -18,6 +19,7 @@ import {
   Package,
   Pill,
   Scissors,
+  Clock,
 } from 'lucide-vue-next'
 
 type CatalogTab = 'retail' | 'medicine' | 'service'
@@ -47,6 +49,8 @@ const discountValue = ref<number>(0)
 const paymentMethod = ref<'cash' | 'qris' | 'transfer' | 'card'>('cash')
 const amountReceived = ref<number>(0)
 const completedInvoice = ref<CompletedInvoice | null>(null)
+const activeShift = ref<CashierShift | null>(null)
+const showShiftModal = ref(false)
 
 watch([catalogTab, searchQuery], () => {
   visibleCount.value = PAGE_SIZE
@@ -71,6 +75,8 @@ const fetchAll = async () => {
     if (mRes.error) throw mRes.error
     if (sRes.error) throw sRes.error
     if (invRes.error) throw invRes.error
+    const { data: shiftData } = await supabase.from('cashier_shifts').select('*').eq('status', 'open').order('opened_at', { ascending: false }).limit(1).maybeSingle()
+    activeShift.value = (shiftData as CashierShift | null) ?? null
 
     retailProducts.value = (rRes.data ?? []) as RetailProduct[]
     clinicMedicines.value = (mRes.data ?? []) as ClinicMedicine[]
@@ -184,32 +190,7 @@ const saveInvoice = async (status: 'draft' | 'paid') => {
   errorMsg.value = null
   try {
     const now = new Date().toISOString()
-    let invoiceId = activeDraftId.value
-
-    if (invoiceId) {
-      const { error } = await supabase.from('invoices').update({
-        customer_name: customerName.value.trim() || 'Walk-in Customer',
-        total_amount: cartTotal.value,
-        status,
-        payment_method: status === 'paid' ? paymentMethod.value : null,
-        paid_at: status === 'paid' ? now : null,
-      }).eq('id', invoiceId)
-      if (error) throw error
-      await supabase.from('invoice_items').delete().eq('invoice_id', invoiceId)
-    } else {
-      const { data: inv, error } = await supabase.from('invoices').insert({
-        customer_name: customerName.value.trim() || 'Walk-in Customer',
-        total_amount: cartTotal.value,
-        status,
-        payment_method: status === 'paid' ? paymentMethod.value : null,
-        paid_at: status === 'paid' ? now : null,
-      }).select().single()
-      if (error) throw error
-      invoiceId = inv.id
-    }
-
     const itemsPayload = cart.value.map((item) => ({
-      invoice_id: invoiceId,
       item_type: item.item_type,
       reference_id: item.reference_id,
       description: item.description,
@@ -217,12 +198,29 @@ const saveInvoice = async (status: 'draft' | 'paid') => {
       unit_price: item.unit_price,
       subtotal: item.subtotal,
     }))
-    const { error: itemsError } = await supabase.from('invoice_items').insert(itemsPayload)
-    if (itemsError) throw itemsError
 
-    if (status === 'paid' && invoiceId) {
+    // Atomic Checkout via PostgreSQL RPC (insert invoice + items + auto-deduct stock + stock_movements ledger)
+    const { data: newInvoiceId, error: rpcError } = await supabase.rpc('process_pos_checkout', {
+      p_customer_name: customerName.value.trim() || 'Walk-in Customer',
+      p_owner_id: null,
+      p_visit_id: null,
+      p_status: status,
+      p_payment_method: status === 'paid' ? paymentMethod.value : null,
+      p_total_amount: cartTotal.value,
+      p_items: itemsPayload,
+      p_created_by: 'cashier',
+    })
+    if (rpcError) throw rpcError
+
+    // Bersihkan draft lama jika berasal dari halaman Drafts / Hold
+    if (activeDraftId.value) {
+      await supabase.from('invoice_items').delete().eq('invoice_id', activeDraftId.value)
+      await supabase.from('invoices').delete().eq('id', activeDraftId.value)
+    }
+
+    if (status === 'paid' && newInvoiceId) {
       completedInvoice.value = {
-        id: invoiceId,
+        id: String(newInvoiceId),
         customer_name: customerName.value.trim() || 'Walk-in Customer',
         customer_phone: customerPhone.value.trim() || undefined,
         items: [...cart.value],
@@ -255,6 +253,10 @@ onMounted(fetchAll)
         <h1 class="text-2xl font-semibold tracking-tight">Sales / Billing</h1>
         <p class="text-sm text-muted-foreground">Walk-in retail checkout, clinic draft invoices, PDF & WhatsApp receipts.</p>
       </div>
+      <Button :variant="activeShift ? 'outline' : 'default'" size="sm" class="gap-1.5 w-fit" @click="showShiftModal = true">
+        <Clock class="h-4 w-4" />
+        <span>{{ activeShift ? 'Shift: ' + activeShift.opened_by + ' (Tutup)' : 'Buka Shift Kasir' }}</span>
+      </Button>
     </div>
 
     <div v-if="errorMsg" class="rounded-md border border-border bg-muted px-4 py-3 text-sm flex items-center justify-between print:hidden">
@@ -456,5 +458,7 @@ onMounted(fetchAll)
     </div>
 
     <ReceiptModal :invoice="completedInvoice" @close="completedInvoice = null" />
+    <CashierShiftModal :open="showShiftModal" :active-shift="activeShift" @close="showShiftModal = false" @updated="(s) => (activeShift = s)" @error="(m) => (errorMsg = m)" />
   </div>
 </template>
+
