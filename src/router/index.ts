@@ -49,6 +49,11 @@ const router = createRouter({
       name: 'finance',
       component: () => import('@/views/FinanceView.vue'),
     },
+    {
+      path: '/employees',
+      name: 'employees',
+      component: () => import('@/views/management/EmployeesView.vue'),
+    },
   ],
 })
 

@@ -8,6 +8,7 @@ import {
   ReceiptText,
   Package,
   Wallet,
+  UserCheck,
   Sun,
   Moon,
   ChevronDown,
@@ -75,6 +76,7 @@ const operationNav = computed<NavItem[]>(() => [
 const managementNav = computed<NavItem[]>(() => [
   { to: '/products', label: t.value.products, icon: Package },
   { to: '/finance', label: t.value.finance, icon: Wallet },
+  { to: '/employees', label: locale.value === 'en' ? 'Staff & Attendance' : 'Karyawan & Absensi', icon: UserCheck },
 ])
 
 const mobileNav = computed(() => [
@@ -194,3 +196,4 @@ const mobileNav = computed(() => [
     </nav>
   </div>
 </template>
+
