@@ -24,6 +24,19 @@ import {
 
 type CatalogTab = 'retail' | 'medicine' | 'service'
 
+interface StaffOption {
+  id: string
+  name: string
+  role: string
+}
+
+interface PosCartItem extends CartItem {
+  is_grooming?: boolean
+  staff_id?: string | null
+  commission_rate?: number
+  commission_amount?: number
+}
+
 const PAGE_SIZE = 24
 const route = useRoute()
 
@@ -38,12 +51,13 @@ const retailProducts = ref<RetailProduct[]>([])
 const clinicMedicines = ref<ClinicMedicine[]>([])
 const services = ref<ServiceItem[]>([])
 const unpaidInvoices = ref<Invoice[]>([])
+const employees = ref<StaffOption[]>([])
 
 // Cart & checkout state
 const activeDraftId = ref<string | null>(null)
 const customerName = ref('')
 const customerPhone = ref('')
-const cart = ref<CartItem[]>([])
+const cart = ref<PosCartItem[]>([])
 const discountType = ref<'amount' | 'percent'>('amount')
 const discountValue = ref<number>(0)
 const paymentMethod = ref<'cash' | 'qris' | 'transfer' | 'card'>('cash')
@@ -61,15 +75,21 @@ const formatIDR = (val: number) =>
 
 const safeStock = (val: number) => Math.max(0, Number(val || 0))
 
+const groomers = computed(() => {
+  const onlyGroomers = employees.value.filter((e) => e.role === 'groomer')
+  return onlyGroomers.length > 0 ? onlyGroomers : employees.value
+})
+
 const fetchAll = async () => {
   loading.value = true
   errorMsg.value = null
   try {
-    const [rRes, mRes, sRes, invRes] = await Promise.all([
+    const [rRes, mRes, sRes, invRes, empRes] = await Promise.all([
       supabase.from('retail_products').select('*').eq('is_active', true).order('name'),
       supabase.from('clinic_medicines').select('*').order('name'),
       supabase.from('services').select('*').eq('is_active', true).order('name'),
       supabase.from('invoices').select('*').in('status', ['draft', 'unpaid']).order('created_at', { ascending: false }),
+      supabase.from('employees').select('id, name, role').eq('is_active', true).order('name'),
     ])
     if (rRes.error) throw rRes.error
     if (mRes.error) throw mRes.error
@@ -82,6 +102,7 @@ const fetchAll = async () => {
     clinicMedicines.value = (mRes.data ?? []) as ClinicMedicine[]
     services.value = (sRes.data ?? []) as ServiceItem[]
     unpaidInvoices.value = (invRes.data ?? []) as Invoice[]
+    employees.value = (empRes.data ?? []) as StaffOption[]
 
     const queryInvId = route.query.invoice_id as string | undefined
     if (queryInvId) {
@@ -122,13 +143,33 @@ const activeTotalCount = computed(() => {
 
 const hasMore = computed(() => visibleCount.value < activeTotalCount.value)
 
-const addToCart = (item: Omit<CartItem, 'qty' | 'subtotal'>, defaultQty = 1) => {
+const recalcCommission = (item: PosCartItem) => {
+  if (item.is_grooming && item.staff_id) {
+    item.commission_rate = 5
+    item.commission_amount = Math.round(item.subtotal * 0.05)
+  } else {
+    item.commission_rate = 0
+    item.commission_amount = 0
+  }
+}
+
+const addToCart = (item: Omit<PosCartItem, 'qty' | 'subtotal'>, defaultQty = 1) => {
   const existing = cart.value.find((c) => c.item_type === item.item_type && c.reference_id === item.reference_id)
   if (existing) {
     existing.qty = Number((existing.qty + defaultQty).toFixed(2))
     existing.subtotal = existing.qty * existing.unit_price
+    recalcCommission(existing)
   } else {
-    cart.value.push({ ...item, qty: defaultQty, subtotal: defaultQty * item.unit_price })
+    const newItem: PosCartItem = {
+      ...item,
+      qty: defaultQty,
+      subtotal: defaultQty * item.unit_price,
+      staff_id: item.staff_id ?? null,
+      commission_rate: 0,
+      commission_amount: 0,
+    }
+    recalcCommission(newItem)
+    cart.value.push(newItem)
   }
 }
 
@@ -138,6 +179,7 @@ const updateQty = (index: number, newQty: number) => {
   if (newQty <= 0) return cart.value.splice(index, 1)
   item.qty = Number(newQty.toFixed(2))
   item.subtotal = item.qty * item.unit_price
+  recalcCommission(item)
 }
 
 const resetCart = () => {
@@ -164,6 +206,10 @@ const loadDraftInvoice = async (inv: Invoice) => {
       qty: Number(it.qty),
       unit_price: Number(it.unit_price),
       subtotal: Number(it.subtotal),
+      is_grooming: Boolean(it.staff_id),
+      staff_id: it.staff_id ?? null,
+      commission_rate: Number(it.commission_rate || 0),
+      commission_amount: Number(it.commission_amount || 0),
     }))
   } catch (err: any) {
     errorMsg.value = err.message || 'Failed to load draft invoice'
@@ -197,9 +243,12 @@ const saveInvoice = async (status: 'draft' | 'paid') => {
       qty: item.qty,
       unit_price: item.unit_price,
       subtotal: item.subtotal,
+      staff_id: item.staff_id || null,
+      commission_rate: item.commission_rate || 0,
+      commission_amount: item.commission_amount || 0,
     }))
 
-    // Atomic Checkout via PostgreSQL RPC (insert invoice + items + auto-deduct stock + stock_movements ledger)
+    // Atomic Checkout via PostgreSQL RPC
     const { data: newInvoiceId, error: rpcError } = await supabase.rpc('process_pos_checkout', {
       p_customer_name: customerName.value.trim() || 'Walk-in Customer',
       p_owner_id: null,
@@ -212,7 +261,6 @@ const saveInvoice = async (status: 'draft' | 'paid') => {
     })
     if (rpcError) throw rpcError
 
-    // Bersihkan draft lama jika berasal dari halaman Drafts / Hold
     if (activeDraftId.value) {
       await supabase.from('invoice_items').delete().eq('invoice_id', activeDraftId.value)
       await supabase.from('invoices').delete().eq('id', activeDraftId.value)
@@ -345,7 +393,7 @@ onMounted(fetchAll)
           <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <button
               v-for="item in pagedServices" :key="item.id"
-              @click="addToCart({ item_type: 'service', reference_id: item.id, description: item.name, unit: 'service', unit_price: item.price }, 1)"
+              @click="addToCart({ item_type: 'service', reference_id: item.id, description: item.name, unit: 'service', unit_price: item.price, is_grooming: item.category === 'grooming' }, 1)"
               class="text-left rounded-lg border border-border bg-card p-3 hover:border-primary/60 hover:bg-muted/50 transition-colors space-y-1.5"
             >
               <div class="h-7 w-7 rounded-md bg-accent text-accent-foreground flex items-center justify-center">
@@ -391,7 +439,7 @@ onMounted(fetchAll)
           <div v-if="cart.length === 0" class="py-6 text-center text-xs text-muted-foreground border border-dashed border-border rounded-md">
             Click items on the left to add them to the bill.
           </div>
-          <div v-else class="space-y-3 max-h-56 overflow-y-auto pr-1">
+          <div v-else class="space-y-3 max-h-64 overflow-y-auto pr-1">
             <div v-for="(item, idx) in cart" :key="`${item.item_type}-${item.reference_id}`" class="flex flex-col gap-1.5 pb-2 border-b border-border last:border-0">
               <div class="flex items-start justify-between gap-2">
                 <span class="text-sm font-medium leading-tight">{{ item.description }}</span>
@@ -404,6 +452,19 @@ onMounted(fetchAll)
                   <Button variant="outline" size="icon" class="h-6 w-6" @click="updateQty(idx, item.qty + (item.item_type === 'medicine' ? 0.25 : 1))"><Plus class="h-3 w-3" /></Button>
                 </div>
                 <span class="text-xs font-semibold">{{ formatIDR(item.subtotal) }}</span>
+              </div>
+              <div v-if="item.is_grooming" class="flex items-center justify-between gap-2 pt-0.5">
+                <select
+                  v-model="item.staff_id"
+                  @change="recalcCommission(item)"
+                  class="h-7 flex-1 rounded-md border border-input bg-background px-2 text-[11px]"
+                >
+                  <option :value="null">-- Pilih Groomer (Komisi 5%) --</option>
+                  <option v-for="g in groomers" :key="g.id" :value="g.id">{{ g.name }}</option>
+                </select>
+                <span v-if="item.commission_amount" class="text-[10px] font-medium text-primary whitespace-nowrap">
+                  +{{ formatIDR(item.commission_amount) }}
+                </span>
               </div>
             </div>
           </div>
@@ -461,4 +522,3 @@ onMounted(fetchAll)
     <CashierShiftModal :open="showShiftModal" :active-shift="activeShift" @close="showShiftModal = false" @updated="(s) => (activeShift = s)" @error="(m) => (errorMsg = m)" />
   </div>
 </template>
-
