@@ -8,13 +8,11 @@ const formatIDR = (val: number) =>
     maximumFractionDigits: 0,
   }).format(val || 0)
 
-const escapeHtml = (str: string) =>
-  String(str || '')
-    .replace(/&/g, '&')
-    .replace(/</g, '<')
-    .replace(/>/g, '>')
-    .replace(/"/g, '"')
-    .replace(/'/g, ''')
+const escapeHtml = (str: string) => {
+  const div = document.createElement('div')
+  div.textContent = String(str ?? '')
+  return div.innerHTML
+}
 
 const ensurePrintStyle = () => {
   if (document.getElementById(PRINT_STYLE_ID)) return
