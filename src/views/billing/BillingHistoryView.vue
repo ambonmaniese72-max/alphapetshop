@@ -242,8 +242,8 @@ onMounted(fetchHistory)
         <CardTitle class="text-base">{{ statusFilter === 'paid' ? text.tabPaid : text.tabVoid }}</CardTitle>
       </CardHeader>
       <CardContent>
-        <p v-if="errorMsg" class="text-sm text-destructive mb-3">{{ errorMsg }}</p>
-        <p v-if="successMsg" class="text-sm text-primary bg-secondary rounded-md px-3 py-2 mb-3">{{ successMsg }}</p>
+        <div v-if="errorMsg" class="fixed top-4 right-4 z-50 max-w-sm rounded-lg border border-destructive/40 bg-destructive text-destructive-foreground px-4 py-3 text-sm shadow-lg flex items-start gap-3"><span class="flex-1">{{ errorMsg }}</span><button @click="errorMsg = ''" class="font-bold opacity-80 hover:opacity-100">✕</button></div>
+        <div v-if="successMsg" class="fixed top-4 right-4 z-50 max-w-sm rounded-lg border border-border bg-primary text-primary-foreground px-4 py-3 text-sm shadow-lg flex items-start gap-3"><span class="flex-1">{{ successMsg }}</span><button @click="successMsg = ''" class="font-bold opacity-80 hover:opacity-100">✕</button></div>
 
         <div v-if="!loading && filteredInvoices.length === 0" class="py-10 text-center text-sm text-muted-foreground">
           {{ text.empty }}
@@ -307,3 +307,4 @@ onMounted(fetchHistory)
     <ReceiptModal :invoice="selectedInvoice" @close="selectedInvoice = null" />
   </div>
 </template>
+
