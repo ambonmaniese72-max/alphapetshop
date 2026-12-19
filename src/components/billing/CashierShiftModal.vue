@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
@@ -205,7 +205,7 @@ const handleCloseShift = async () => {
           </div>
           <div class="space-y-1">
             <label class="text-xs font-medium">Modal Awal Uang di Laci (Rp)</label>
-            <Input v-model.number="openingCash" type="number" step="1000" min="0" required />
+            <Input v-model.number="openingCash" type="number" step="1" min="0" required />
           </div>
           <div class="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" @click="emit('close')">Batal</Button>
@@ -271,7 +271,7 @@ const handleCloseShift = async () => {
 
             <div class="space-y-1">
               <label class="text-xs font-medium">Uang Fisik di Laci (Rp)</label>
-              <Input v-model.number="actualCash" type="number" step="1000" min="0" required />
+              <Input v-model.number="actualCash" type="number" step="1" min="0" required />
               <p
                 class="text-[11px] font-medium"
                 :class="cashDiff === 0 ? 'text-primary' : cashDiff < 0 ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'"

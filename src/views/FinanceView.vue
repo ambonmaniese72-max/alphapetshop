@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { supabase } from '@/lib/supabase'
 import { useI18n } from '@/composables/useI18n'
@@ -903,26 +903,24 @@ onMounted(fetchAll)
             <div class="md:col-span-3 space-y-1">
               <label class="text-xs font-medium">{{ text.typeLabel }}</label>
               <div class="grid grid-cols-2 gap-1.5">
-                <Button
+                <button
                   type="button"
-                  size="sm"
-                  :variant="movementType === 'cash_in' ? 'default' : 'outline'"
-                  class="gap-1 px-2"
+                  class="h-9 inline-flex items-center justify-center gap-1 rounded-md border px-2 text-xs font-medium whitespace-nowrap transition-colors"
+                  :class="movementType === 'cash_in' ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-input bg-background text-muted-foreground hover:text-foreground'"
                   @click="movementType = 'cash_in'"
                 >
-                  <ArrowDownCircle class="h-3.5 w-3.5" />
-                  <span class="text-xs">{{ text.cashIn }}</span>
-                </Button>
-                <Button
+                  <ArrowDownCircle class="h-3.5 w-3.5 shrink-0" />
+                  <span>{{ text.cashIn }}</span>
+                </button>
+                <button
                   type="button"
-                  size="sm"
-                  :variant="movementType === 'cash_out' ? 'destructive' : 'outline'"
-                  class="gap-1 px-2"
+                  class="h-9 inline-flex items-center justify-center gap-1 rounded-md border px-2 text-xs font-medium whitespace-nowrap transition-colors"
+                  :class="movementType === 'cash_out' ? 'bg-red-600 border-red-600 text-white' : 'border-input bg-background text-muted-foreground hover:text-foreground'"
                   @click="movementType = 'cash_out'"
                 >
-                  <ArrowUpCircle class="h-3.5 w-3.5" />
-                  <span class="text-xs">{{ text.cashOut }}</span>
-                </Button>
+                  <ArrowUpCircle class="h-3.5 w-3.5 shrink-0" />
+                  <span>{{ text.cashOut }}</span>
+                </button>
               </div>
             </div>
 
@@ -940,7 +938,7 @@ onMounted(fetchAll)
 
             <div class="md:col-span-2 space-y-1">
               <label class="text-xs font-medium">{{ text.amountLabel }}</label>
-              <Input v-model.number="movementAmount" type="number" min="1" step="500" required />
+              <Input v-model.number="movementAmount" type="number" min="1" step="1" required />
             </div>
 
             <div class="md:col-span-3 space-y-1">
