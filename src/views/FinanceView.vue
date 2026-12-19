@@ -23,10 +23,12 @@ import {
   ArrowUpCircle,
   Wallet,
   ReceiptText,
+  X,
 } from 'lucide-vue-next'
 
 type CashMovementType = 'cash_in' | 'cash_out'
 type CashCategory = 'operational' | 'change_fund' | 'withdrawal' | 'deposit' | 'other'
+type InvoicePaymentType = 'deposit' | 'settlement' | 'full'
 
 interface CashMovementRow {
   id: string
@@ -38,6 +40,22 @@ interface CashMovementRow {
   recorded_by: string
   occurred_at: string
   created_at: string
+}
+
+interface JoinedInvoiceMeta {
+  status: string
+  customer_name: string | null
+}
+
+interface InvoicePaymentRow {
+  id: string
+  invoice_id: string
+  payment_type: InvoicePaymentType
+  payment_method: string
+  amount: number
+  created_by: string
+  created_at: string
+  invoices?: JoinedInvoiceMeta | JoinedInvoiceMeta[] | null
 }
 
 interface InvoiceSummaryRow {
@@ -68,6 +86,13 @@ const endOfLocalDayIso = (dateStr: string) => {
   return new Date(y, m - 1, d, 23, 59, 59, 999).toISOString()
 }
 
+const shortInv = (id: string) => `INV-${id.slice(0, 8).toUpperCase()}`
+
+const getJoinedInvoice = (row: InvoicePaymentRow): JoinedInvoiceMeta | null => {
+  if (!row.invoices) return null
+  return Array.isArray(row.invoices) ? row.invoices[0] ?? null : row.invoices
+}
+
 const activeTab = ref<'kasir' | 'cash_drawer'>('kasir')
 const loading = ref(false)
 const savingMovement = ref(false)
@@ -79,14 +104,17 @@ const dateFrom = ref(toLocalDateStr(new Date()))
 const dateTo = ref(toLocalDateStr(new Date()))
 const activePreset = ref<'today' | '7d' | '30d' | 'custom'>('today')
 
-const paidInvoices = ref<InvoiceSummaryRow[]>([])
+const payments = ref<InvoicePaymentRow[]>([])
 const voidInvoices = ref<InvoiceSummaryRow[]>([])
 const shifts = ref<CashierShift[]>([])
 const movements = ref<CashMovementRow[]>([])
 
 const activeShift = ref<CashierShift | null>(null)
 const activeShiftCashSales = ref(0)
+const activeShiftCashDeposit = ref(0)
 const activeShiftNonCashSales = ref(0)
+const activeShiftDepositTotal = ref(0)
+const activeShiftSettlementTotal = ref(0)
 const activeShiftTxCount = ref(0)
 const activeShiftCashIn = ref(0)
 const activeShiftCashOut = ref(0)
@@ -102,23 +130,25 @@ const text = computed(() =>
   locale.value === 'en'
     ? {
         title: 'Finance & Cashier Reports',
-        subtitle: 'Cashier shift recap, payment breakdown, and cash drawer in/out ledger.',
+        subtitle: 'Cashier shift recap, payment breakdown (full/DP/settlement), and cash drawer in/out ledger.',
         refresh: 'Refresh',
         today: 'Today',
         days7: '7 Days',
         days30: '30 Days',
         tabCashier: 'Cashier Report',
         tabDrawer: 'Cash Drawer',
-        kpiRevenue: 'Paid Revenue',
+        kpiRevenue: 'Sales Collected',
         kpiCash: 'Cash Sales',
         kpiNonCash: 'Non-Cash Sales',
         kpiNetCash: 'Net Cash Movement',
-        txSuffix: 'invoices',
+        paySuffix: 'payments',
+        invSuffix: 'inv',
+        dpLabel: 'DP',
+        dpCashLabel: 'Cash DP',
         voidLabel: 'Void',
         activeShiftTitle: 'Active Shift (Live)',
         noActiveShift: 'No open cashier shift right now.',
         cashierLabel: 'Cashier',
-        openedLabel: 'Opened',
         openingCash: 'Opening Cash',
         liveCashSales: 'Cash Sales',
         liveNonCash: 'Non-Cash',
@@ -126,6 +156,8 @@ const text = computed(() =>
         addMovementShortcut: 'Record Cash In / Out',
         shiftHistoryTitle: 'Cashier Shift History',
         emptyShifts: 'No cashier shifts in selected date range.',
+        paymentsTitle: 'Incoming Payments (Full / DP / Settlement)',
+        emptyPayments: 'No incoming sales payments in selected date range.',
         colOpened: 'Opened',
         colClosed: 'Closed',
         colCashier: 'Cashier',
@@ -135,6 +167,14 @@ const text = computed(() =>
         colActual: 'Actual',
         colDiff: 'Difference',
         colNotes: 'Notes',
+        colInvoice: 'Invoice',
+        colCustomer: 'Customer',
+        colPayType: 'Type',
+        colMethod: 'Method',
+        typeFull: 'Full',
+        typeDeposit: 'DP',
+        typeSettlement: 'Settlement',
+        walkIn: 'Walk-in Customer',
         statusOpen: 'OPEN',
         statusClosed: 'CLOSED',
         exact: 'EXACT',
@@ -151,7 +191,7 @@ const text = computed(() =>
         saveMovement: 'Save Movement',
         saving: 'Saving...',
         linkedShiftHint: 'Will be linked to active shift:',
-        unlinkedShiftHint: 'No active shift — entry will be saved as outside shift.',
+        unlinkedShiftHint: 'No active shift \u2014 entry will be saved as outside shift.',
         ledgerTitle: 'Cash Drawer History',
         emptyMovements: 'No cash movements in selected date range.',
         colTime: 'Time',
@@ -171,23 +211,25 @@ const text = computed(() =>
       }
     : {
         title: 'Keuangan & Laporan Kasir',
-        subtitle: 'Rekap shift kasir, rincian metode bayar, dan pencatatan Kas Kasir masuk/keluar.',
+        subtitle: 'Rekap shift kasir, rincian uang masuk (lunas/DP/pelunasan), dan pencatatan Kas Kasir masuk/keluar.',
         refresh: 'Muat Ulang',
         today: 'Hari Ini',
         days7: '7 Hari',
         days30: '30 Hari',
         tabCashier: 'Laporan Kasir',
         tabDrawer: 'Kas Kasir',
-        kpiRevenue: 'Omzet Lunas',
+        kpiRevenue: 'Uang Masuk Penjualan',
         kpiCash: 'Penjualan Tunai',
         kpiNonCash: 'Non-Tunai',
         kpiNetCash: 'Arus Kas Bersih',
-        txSuffix: 'nota',
+        paySuffix: 'bayar',
+        invSuffix: 'nota',
+        dpLabel: 'DP',
+        dpCashLabel: 'DP Tunai',
         voidLabel: 'Void',
         activeShiftTitle: 'Shift Aktif (Berjalan)',
         noActiveShift: 'Belum ada shift kasir yang sedang dibuka.',
         cashierLabel: 'Kasir',
-        openedLabel: 'Mulai Shift',
         openingCash: 'Modal Awal',
         liveCashSales: 'Penjualan Tunai',
         liveNonCash: 'Non-Tunai',
@@ -195,6 +237,8 @@ const text = computed(() =>
         addMovementShortcut: 'Catat Kas Masuk / Keluar',
         shiftHistoryTitle: 'Riwayat Shift Kasir',
         emptyShifts: 'Belum ada shift kasir pada rentang tanggal ini.',
+        paymentsTitle: 'Pembayaran Masuk (Full / DP / Pelunasan)',
+        emptyPayments: 'Belum ada pembayaran masuk pada rentang tanggal ini.',
         colOpened: 'Buka',
         colClosed: 'Tutup',
         colCashier: 'Kasir',
@@ -204,6 +248,14 @@ const text = computed(() =>
         colActual: 'Uang Fisik',
         colDiff: 'Selisih',
         colNotes: 'Catatan',
+        colInvoice: 'No. Nota',
+        colCustomer: 'Pelanggan',
+        colPayType: 'Jenis',
+        colMethod: 'Metode',
+        typeFull: 'Lunas',
+        typeDeposit: 'DP',
+        typeSettlement: 'Pelunasan',
+        walkIn: 'Pelanggan Umum',
         statusOpen: 'BUKA',
         statusClosed: 'TUTUP',
         exact: 'PAS',
@@ -220,7 +272,7 @@ const text = computed(() =>
         saveMovement: 'Simpan Catatan',
         saving: 'Menyimpan...',
         linkedShiftHint: 'Otomatis terhubung ke shift aktif:',
-        unlinkedShiftHint: 'Tidak ada shift aktif — catatan disimpan di luar shift.',
+        unlinkedShiftHint: 'Tidak ada shift aktif \u2014 catatan disimpan di luar shift.',
         ledgerTitle: 'Riwayat Kas Kasir',
         emptyMovements: 'Belum ada catatan kas masuk/keluar pada rentang tanggal ini.',
         colTime: 'Waktu',
@@ -261,6 +313,12 @@ const categoryOptions = computed<{ value: CashCategory; label: string }[]>(() =>
 const categoryLabel = (cat: string) =>
   categoryOptions.value.find((o) => o.value === cat)?.label || cat
 
+const paymentTypeLabel = (type: InvoicePaymentType) => {
+  if (type === 'deposit') return text.value.typeDeposit
+  if (type === 'settlement') return text.value.typeSettlement
+  return text.value.typeFull
+}
+
 const formatRp = (val: number) =>
   new Intl.NumberFormat('id-ID', {
     style: 'currency',
@@ -278,44 +336,63 @@ const formatDateTime = (iso: string) =>
   })
 
 const totalRevenue = computed(() =>
-  paidInvoices.value.reduce((sum, inv) => sum + Number(inv.total_amount || 0), 0)
+  payments.value.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+)
+
+const uniqueInvoiceCount = computed(() => new Set(payments.value.map((p) => p.invoice_id)).size)
+
+const depositTotal = computed(() =>
+  payments.value.reduce(
+    (sum, p) => (p.payment_type === 'deposit' ? sum + Number(p.amount || 0) : sum),
+    0
+  )
 )
 
 const cashSalesTotal = computed(() =>
-  paidInvoices.value.reduce(
-    (sum, inv) =>
-      String(inv.payment_method || '').toLowerCase() === 'cash'
-        ? sum + Number(inv.total_amount || 0)
+  payments.value.reduce(
+    (sum, p) =>
+      String(p.payment_method || '').toLowerCase() === 'cash'
+        ? sum + Number(p.amount || 0)
+        : sum,
+    0
+  )
+)
+
+const cashDepositTotal = computed(() =>
+  payments.value.reduce(
+    (sum, p) =>
+      p.payment_type === 'deposit' && String(p.payment_method || '').toLowerCase() === 'cash'
+        ? sum + Number(p.amount || 0)
         : sum,
     0
   )
 )
 
 const qrisSalesTotal = computed(() =>
-  paidInvoices.value.reduce(
-    (sum, inv) =>
-      String(inv.payment_method || '').toLowerCase() === 'qris'
-        ? sum + Number(inv.total_amount || 0)
+  payments.value.reduce(
+    (sum, p) =>
+      String(p.payment_method || '').toLowerCase() === 'qris'
+        ? sum + Number(p.amount || 0)
         : sum,
     0
   )
 )
 
 const transferSalesTotal = computed(() =>
-  paidInvoices.value.reduce(
-    (sum, inv) =>
-      String(inv.payment_method || '').toLowerCase() === 'transfer'
-        ? sum + Number(inv.total_amount || 0)
+  payments.value.reduce(
+    (sum, p) =>
+      String(p.payment_method || '').toLowerCase() === 'transfer'
+        ? sum + Number(p.amount || 0)
         : sum,
     0
   )
 )
 
 const cardSalesTotal = computed(() =>
-  paidInvoices.value.reduce(
-    (sum, inv) =>
-      String(inv.payment_method || '').toLowerCase() === 'card'
-        ? sum + Number(inv.total_amount || 0)
+  payments.value.reduce(
+    (sum, p) =>
+      String(p.payment_method || '').toLowerCase() === 'card'
+        ? sum + Number(p.amount || 0)
         : sum,
     0
   )
@@ -375,14 +452,14 @@ const fetchAll = async () => {
   const endIso = endOfLocalDayIso(dateTo.value)
 
   try {
-    const [paidRes, voidRes, shiftsRes, activeShiftRes, movRes] = await Promise.all([
+    const [payRes, voidRes, shiftsRes, activeShiftRes, movRes] = await Promise.all([
       supabase
-        .from('invoices')
-        .select('id, total_amount, payment_method, status, paid_at, created_at')
-        .eq('status', 'paid')
-        .gte('paid_at', startIso)
-        .lte('paid_at', endIso)
-        .order('paid_at', { ascending: false })
+        .from('invoice_payments')
+        .select('id, invoice_id, payment_type, payment_method, amount, created_by, created_at, invoices!inner(status, customer_name)')
+        .neq('invoices.status', 'void')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
         .limit(500),
       supabase
         .from('invoices')
@@ -414,8 +491,8 @@ const fetchAll = async () => {
         .limit(300),
     ])
 
-    if (paidRes.error) errs.push(`Invoices (paid): ${paidRes.error.message}`)
-    else paidInvoices.value = (paidRes.data ?? []) as InvoiceSummaryRow[]
+    if (payRes.error) errs.push(`Payments: ${payRes.error.message}`)
+    else payments.value = (payRes.data ?? []) as InvoicePaymentRow[]
 
     if (voidRes.error) errs.push(`Invoices (void): ${voidRes.error.message}`)
     else voidInvoices.value = (voidRes.data ?? []) as InvoiceSummaryRow[]
@@ -435,31 +512,44 @@ const fetchAll = async () => {
 
     if (activeShift.value) {
       recordedBy.value = activeShift.value.opened_by || 'Kasir'
-      const [liveInvRes, liveMovRes] = await Promise.all([
+      const [livePayRes, liveMovRes] = await Promise.all([
         supabase
-          .from('invoices')
-          .select('total_amount, payment_method')
-          .eq('status', 'paid')
-          .gte('paid_at', activeShift.value.opened_at),
+          .from('invoice_payments')
+          .select('amount, payment_method, payment_type, invoices!inner(status)')
+          .neq('invoices.status', 'void')
+          .gte('created_at', activeShift.value.opened_at),
         supabase
           .from('cashier_cash_movements')
           .select('movement_type, amount')
           .eq('shift_id', activeShift.value.id),
       ])
 
-      if (liveInvRes.error) {
-        errs.push(`Live shift sales: ${liveInvRes.error.message}`)
+      if (livePayRes.error) {
+        errs.push(`Live shift sales: ${livePayRes.error.message}`)
       } else {
         let c = 0
+        let cDp = 0
         let nc = 0
-        for (const inv of liveInvRes.data ?? []) {
-          const amt = Number(inv.total_amount || 0)
-          if (String(inv.payment_method || '').toLowerCase() === 'cash') c += amt
-          else nc += amt
+        let dpAll = 0
+        let setAll = 0
+        for (const p of livePayRes.data ?? []) {
+          const amt = Number(p.amount || 0)
+          const method = String(p.payment_method || '').toLowerCase()
+          if (method === 'cash') {
+            c += amt
+            if (p.payment_type === 'deposit') cDp += amt
+          } else {
+            nc += amt
+          }
+          if (p.payment_type === 'deposit') dpAll += amt
+          else if (p.payment_type === 'settlement') setAll += amt
         }
         activeShiftCashSales.value = c
+        activeShiftCashDeposit.value = cDp
         activeShiftNonCashSales.value = nc
-        activeShiftTxCount.value = (liveInvRes.data ?? []).length
+        activeShiftDepositTotal.value = dpAll
+        activeShiftSettlementTotal.value = setAll
+        activeShiftTxCount.value = (livePayRes.data ?? []).length
       }
 
       if (liveMovRes.error) {
@@ -477,7 +567,10 @@ const fetchAll = async () => {
       }
     } else {
       activeShiftCashSales.value = 0
+      activeShiftCashDeposit.value = 0
       activeShiftNonCashSales.value = 0
+      activeShiftDepositTotal.value = 0
+      activeShiftSettlementTotal.value = 0
       activeShiftTxCount.value = 0
       activeShiftCashIn.value = 0
       activeShiftCashOut.value = 0
@@ -580,27 +673,54 @@ onMounted(fetchAll)
       class="fixed top-4 right-4 z-50 max-w-sm rounded-lg border border-destructive/40 bg-destructive text-destructive-foreground px-4 py-3 text-sm shadow-lg flex items-start gap-3"
     >
       <span class="flex-1 break-words">{{ errorMsg }}</span>
-      <button type="button" @click="errorMsg = ''" class="font-bold opacity-80 hover:opacity-100">✕</button>
+      <button type="button" @click="errorMsg = ''" class="opacity-80 hover:opacity-100">
+        <X class="h-4 w-4" />
+      </button>
     </div>
     <div
       v-if="successMsg"
       class="fixed top-4 right-4 z-50 max-w-sm rounded-lg border border-border bg-primary text-primary-foreground px-4 py-3 text-sm shadow-lg flex items-start gap-3"
     >
       <span class="flex-1 break-words">{{ successMsg }}</span>
-      <button type="button" @click="successMsg = ''" class="font-bold opacity-80 hover:opacity-100">✕</button>
+      <button type="button" @click="successMsg = ''" class="opacity-80 hover:opacity-100">
+        <X class="h-4 w-4" />
+      </button>
     </div>
 
     <!-- Header -->
-    <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-      <div>
-        <h1 class="text-2xl font-semibold tracking-tight">{{ text.title }}</h1>
-        <p class="text-sm text-muted-foreground">{{ text.subtitle }}</p>
+    <div>
+      <h1 class="text-2xl font-semibold tracking-tight">{{ text.title }}</h1>
+      <p class="text-sm text-muted-foreground">{{ text.subtitle }}</p>
+    </div>
+
+    <!-- Tabs & Date Controls Toolbar -->
+    <div class="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+      <div class="inline-flex rounded-md border border-border p-1 bg-muted/40 w-fit shrink-0">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-sm transition-colors whitespace-nowrap"
+          :class="activeTab === 'kasir' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+          @click="activeTab = 'kasir'"
+        >
+          <ReceiptText class="h-4 w-4" />
+          <span>{{ text.tabCashier }}</span>
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-sm transition-colors whitespace-nowrap"
+          :class="activeTab === 'cash_drawer' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+          @click="activeTab = 'cash_drawer'"
+        >
+          <Wallet class="h-4 w-4" />
+          <span>{{ text.tabDrawer }}</span>
+        </button>
       </div>
+
       <div class="flex flex-wrap items-center gap-2">
-        <div class="inline-flex rounded-md border border-border p-0.5 bg-muted/40">
+        <div class="inline-flex rounded-md border border-border p-0.5 bg-muted/40 shrink-0">
           <button
             type="button"
-            class="px-2.5 py-1 text-xs font-medium rounded-sm transition-colors"
+            class="px-2.5 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap"
             :class="activePreset === 'today' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
             @click="applyPreset('today')"
           >
@@ -608,7 +728,7 @@ onMounted(fetchAll)
           </button>
           <button
             type="button"
-            class="px-2.5 py-1 text-xs font-medium rounded-sm transition-colors"
+            class="px-2.5 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap"
             :class="activePreset === '7d' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
             @click="applyPreset('7d')"
           >
@@ -616,43 +736,23 @@ onMounted(fetchAll)
           </button>
           <button
             type="button"
-            class="px-2.5 py-1 text-xs font-medium rounded-sm transition-colors"
+            class="px-2.5 py-1 text-xs font-medium rounded-sm transition-colors whitespace-nowrap"
             :class="activePreset === '30d' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
             @click="applyPreset('30d')"
           >
             {{ text.days30 }}
           </button>
         </div>
-        <Input v-model="dateFrom" type="date" class="w-[140px] h-8 text-xs" @change="onDateChange" />
-        <span class="text-xs text-muted-foreground">-</span>
-        <Input v-model="dateTo" type="date" class="w-[140px] h-8 text-xs" @change="onDateChange" />
-        <Button variant="outline" size="sm" class="gap-1.5 h-8" :disabled="loading" @click="fetchAll">
+        <div class="flex items-center gap-1.5 shrink-0">
+          <Input v-model="dateFrom" type="date" class="w-[132px] h-8 text-xs" @change="onDateChange" />
+          <span class="text-xs text-muted-foreground">-</span>
+          <Input v-model="dateTo" type="date" class="w-[132px] h-8 text-xs" @change="onDateChange" />
+        </div>
+        <Button variant="outline" size="sm" class="gap-1.5 h-8 shrink-0 whitespace-nowrap" :disabled="loading" @click="fetchAll">
           <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
           <span>{{ text.refresh }}</span>
         </Button>
       </div>
-    </div>
-
-    <!-- Tabs -->
-    <div class="inline-flex rounded-md border border-border p-1 bg-muted/40 w-fit">
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-sm transition-colors"
-        :class="activeTab === 'kasir' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-        @click="activeTab = 'kasir'"
-      >
-        <ReceiptText class="h-4 w-4" />
-        <span>{{ text.tabCashier }}</span>
-      </button>
-      <button
-        type="button"
-        class="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-sm transition-colors"
-        :class="activeTab === 'cash_drawer' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-        @click="activeTab = 'cash_drawer'"
-      >
-        <Wallet class="h-4 w-4" />
-        <span>{{ text.tabDrawer }}</span>
-      </button>
     </div>
 
     <!-- TAB 1: LAPORAN KASIR -->
@@ -666,9 +766,10 @@ onMounted(fetchAll)
           <CardContent class="px-4 pb-4 space-y-1">
             <p class="text-lg sm:text-xl font-bold">{{ formatRp(totalRevenue) }}</p>
             <p class="text-[11px] text-muted-foreground">
-              {{ paidInvoices.length }} {{ text.txSuffix }}
+              {{ payments.length }} {{ text.paySuffix }} ({{ uniqueInvoiceCount }} {{ text.invSuffix }})
+              <span v-if="depositTotal > 0"> &middot; {{ text.dpLabel }} {{ formatRp(depositTotal) }}</span>
               <span v-if="voidInvoices.length > 0" class="text-destructive">
-                · {{ voidInvoices.length }} {{ text.voidLabel }} ({{ formatRp(voidTotal) }})
+                &middot; {{ voidInvoices.length }} {{ text.voidLabel }} ({{ formatRp(voidTotal) }})
               </span>
             </p>
           </CardContent>
@@ -681,6 +782,9 @@ onMounted(fetchAll)
           <CardContent class="px-4 pb-4 space-y-1">
             <p class="text-lg sm:text-xl font-bold">{{ formatRp(cashSalesTotal) }}</p>
             <p class="text-[11px] text-muted-foreground">
+              <template v-if="cashDepositTotal > 0">
+                {{ text.dpCashLabel }} {{ formatRp(cashDepositTotal) }} &middot;
+              </template>
               {{ text.cashIn }}: +{{ formatRp(cashInTotal) }}
             </p>
           </CardContent>
@@ -693,8 +797,8 @@ onMounted(fetchAll)
           <CardContent class="px-4 pb-4 space-y-1">
             <p class="text-lg sm:text-xl font-bold">{{ formatRp(nonCashSalesTotal) }}</p>
             <p class="text-[11px] text-muted-foreground">
-              QRIS {{ formatRp(qrisSalesTotal) }} · Trf {{ formatRp(transferSalesTotal) }}
-              <span v-if="cardSalesTotal > 0"> · Card {{ formatRp(cardSalesTotal) }}</span>
+              QRIS {{ formatRp(qrisSalesTotal) }} &middot; Trf {{ formatRp(transferSalesTotal) }}
+              <span v-if="cardSalesTotal > 0"> &middot; Card {{ formatRp(cardSalesTotal) }}</span>
             </p>
           </CardContent>
         </Card>
@@ -746,11 +850,19 @@ onMounted(fetchAll)
             <div class="rounded-md bg-muted/50 p-2.5">
               <p class="text-muted-foreground">{{ text.liveCashSales }}</p>
               <p class="font-semibold text-sm mt-0.5">{{ formatRp(activeShiftCashSales) }}</p>
-              <p class="text-[10px] text-muted-foreground">{{ activeShiftTxCount }} {{ text.txSuffix }}</p>
+              <p class="text-[10px] text-muted-foreground">
+                {{ activeShiftTxCount }} {{ text.paySuffix }}
+                <span v-if="activeShiftCashDeposit > 0"> &middot; {{ text.dpLabel }} {{ formatRp(activeShiftCashDeposit) }}</span>
+              </p>
             </div>
             <div class="rounded-md bg-muted/50 p-2.5">
               <p class="text-muted-foreground">{{ text.liveNonCash }}</p>
               <p class="font-semibold text-sm mt-0.5">{{ formatRp(activeShiftNonCashSales) }}</p>
+              <p v-if="activeShiftDepositTotal > 0 || activeShiftSettlementTotal > 0" class="text-[10px] text-muted-foreground">
+                <span v-if="activeShiftDepositTotal > 0">{{ text.dpLabel }} {{ formatRp(activeShiftDepositTotal) }}</span>
+                <span v-if="activeShiftDepositTotal > 0 && activeShiftSettlementTotal > 0"> &middot; </span>
+                <span v-if="activeShiftSettlementTotal > 0">{{ text.typeSettlement }} {{ formatRp(activeShiftSettlementTotal) }}</span>
+              </p>
             </div>
             <div class="rounded-md bg-muted/50 p-2.5">
               <p class="text-muted-foreground">{{ text.cashIn }} / {{ text.cashOut }}</p>
@@ -839,6 +951,62 @@ onMounted(fetchAll)
                   </TableCell>
                   <TableCell class="text-xs text-muted-foreground max-w-[200px] truncate">
                     {{ s.notes || '-' }}
+                  </TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+
+      <!-- Incoming Payments Breakdown (Full / DP / Settlement) -->
+      <Card>
+        <CardHeader class="pb-2">
+          <CardTitle class="text-base">{{ text.paymentsTitle }}</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div v-if="!loading && payments.length === 0" class="py-8 text-center text-sm text-muted-foreground">
+            {{ text.emptyPayments }}
+          </div>
+          <div v-else class="overflow-x-auto">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{{ text.colTime }}</TableHead>
+                  <TableHead>{{ text.colInvoice }}</TableHead>
+                  <TableHead>{{ text.colCustomer }}</TableHead>
+                  <TableHead>{{ text.colPayType }}</TableHead>
+                  <TableHead>{{ text.colMethod }}</TableHead>
+                  <TableHead>{{ text.colCashier }}</TableHead>
+                  <TableHead class="text-right">{{ text.colAmount }}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow v-for="p in payments" :key="p.id">
+                  <TableCell class="text-xs whitespace-nowrap">{{ formatDateTime(p.created_at) }}</TableCell>
+                  <TableCell class="font-mono text-xs font-medium whitespace-nowrap">{{ shortInv(p.invoice_id) }}</TableCell>
+                  <TableCell class="text-sm">{{ getJoinedInvoice(p)?.customer_name || text.walkIn }}</TableCell>
+                  <TableCell>
+                    <Badge
+                      variant="outline"
+                      class="text-[10px] uppercase"
+                      :class="
+                        p.payment_type === 'deposit'
+                          ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                          : p.payment_type === 'settlement'
+                            ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                            : ''
+                      "
+                    >
+                      {{ paymentTypeLabel(p.payment_type) }}
+                    </Badge>
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant="secondary" class="text-[10px] uppercase">{{ p.payment_method }}</Badge>
+                  </TableCell>
+                  <TableCell class="text-xs text-muted-foreground whitespace-nowrap">{{ p.created_by || 'kasir' }}</TableCell>
+                  <TableCell class="text-right font-mono text-xs font-semibold whitespace-nowrap">
+                    {{ formatRp(Number(p.amount || 0)) }}
                   </TableCell>
                 </TableRow>
               </TableBody>

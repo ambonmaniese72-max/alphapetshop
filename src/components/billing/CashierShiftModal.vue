@@ -40,8 +40,11 @@ const openingCash = ref<number>(0)
 
 // Close form & summary
 const cashSales = ref(0)
+const cashDepositTotal = ref(0)
 const qrisSales = ref(0)
 const otherNonCashSales = ref(0)
+const depositTotal = ref(0)
+const settlementTotal = ref(0)
 const cashInTotal = ref(0)
 const cashOutTotal = ref(0)
 const txCount = ref(0)
@@ -70,29 +73,40 @@ const loadShiftSummary = async () => {
   loadingSummary.value = true
   movementLoadError.value = ''
   try {
-    const [invRes, movRes] = await Promise.all([
+    const [payRes, movRes] = await Promise.all([
       supabase
-        .from('invoices')
-        .select('total_amount, payment_method')
-        .eq('status', 'paid')
-        .gte('paid_at', props.activeShift.opened_at),
+        .from('invoice_payments')
+        .select('amount, payment_method, payment_type, invoices!inner(status)')
+        .neq('invoices.status', 'void')
+        .gte('created_at', props.activeShift.opened_at),
       supabase
         .from('cashier_cash_movements')
         .select('movement_type, amount')
         .eq('shift_id', props.activeShift.id),
     ])
 
-    if (invRes.error) throw invRes.error
+    if (payRes.error) throw payRes.error
 
     let cSales = 0
+    let cDp = 0
     let qSales = 0
     let oSales = 0
-    for (const inv of invRes.data ?? []) {
-      const amt = Number(inv.total_amount || 0)
-      const method = String(inv.payment_method || '').toLowerCase()
-      if (method === 'cash') cSales += amt
-      else if (method === 'qris') qSales += amt
-      else oSales += amt
+    let dpAll = 0
+    let setAll = 0
+    for (const pay of payRes.data ?? []) {
+      const amt = Number(pay.amount || 0)
+      const method = String(pay.payment_method || '').toLowerCase()
+      if (method === 'cash') {
+        cSales += amt
+        if (pay.payment_type === 'deposit') cDp += amt
+      } else if (method === 'qris') {
+        qSales += amt
+      } else {
+        oSales += amt
+      }
+
+      if (pay.payment_type === 'deposit') dpAll += amt
+      else if (pay.payment_type === 'settlement') setAll += amt
     }
 
     let cIn = 0
@@ -109,11 +123,14 @@ const loadShiftSummary = async () => {
     }
 
     cashSales.value = cSales
+    cashDepositTotal.value = cDp
     qrisSales.value = qSales
     otherNonCashSales.value = oSales
+    depositTotal.value = dpAll
+    settlementTotal.value = setAll
     cashInTotal.value = cIn
     cashOutTotal.value = cOut
-    txCount.value = (invRes.data ?? []).length
+    txCount.value = (payRes.data ?? []).length
     actualCash.value = Number(props.activeShift.opening_cash || 0) + cSales + cIn - cOut
   } catch (err: any) {
     emit('error', err.message || 'Gagal memuat ringkasan shift')
@@ -236,8 +253,16 @@ const handleCloseShift = async () => {
                 <span>{{ new Date(activeShift.opened_at).toLocaleString('id-ID') }}</span>
               </div>
               <div class="flex justify-between">
-                <span class="text-muted-foreground">Jumlah Transaksi Lunas</span>
-                <span class="font-medium">{{ txCount }} nota</span>
+                <span class="text-muted-foreground">Pembayaran Masuk</span>
+                <span class="font-medium">{{ txCount }} bayar</span>
+              </div>
+              <div v-if="depositTotal > 0" class="flex justify-between text-[11px] text-amber-600 dark:text-amber-400 pl-2">
+                <span>Total DP Diterima</span>
+                <span>{{ formatIDR(depositTotal) }}</span>
+              </div>
+              <div v-if="settlementTotal > 0" class="flex justify-between text-[11px] text-emerald-600 dark:text-emerald-400 pl-2">
+                <span>Total Pelunasan DP</span>
+                <span>{{ formatIDR(settlementTotal) }}</span>
               </div>
               <div class="border-t border-border pt-1.5 flex justify-between">
                 <span class="text-muted-foreground">Modal Awal</span>
@@ -246,6 +271,10 @@ const handleCloseShift = async () => {
               <div class="flex justify-between">
                 <span class="text-muted-foreground">Penjualan Tunai (Cash)</span>
                 <span>{{ formatIDR(cashSales) }}</span>
+              </div>
+              <div v-if="cashDepositTotal > 0" class="flex justify-between text-[11px] text-muted-foreground pl-2">
+                <span>Termasuk DP Tunai</span>
+                <span>{{ formatIDR(cashDepositTotal) }}</span>
               </div>
               <div class="flex justify-between">
                 <span class="text-muted-foreground">Kas Masuk (Operasional)</span>
