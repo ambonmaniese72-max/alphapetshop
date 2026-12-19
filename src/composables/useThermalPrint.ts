@@ -1,12 +1,92 @@
 ﻿import type { CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
 
+const PRINT_ROOT_ID = 'alpha-thermal-print-root'
+const PRINT_STYLE_ID = 'alpha-thermal-print-style'
+
 const formatIDR = (val: number) =>
   new Intl.NumberFormat('id-ID', {
     maximumFractionDigits: 0,
   }).format(val || 0)
 
+const escapeHtml = (str: string) =>
+  String(str || '')
+    .replace(/&/g, '&')
+    .replace(/</g, '<')
+    .replace(/>/g, '>')
+    .replace(/"/g, '"')
+    .replace(/'/g, ''')
+
+const ensurePrintStyle = () => {
+  if (document.getElementById(PRINT_STYLE_ID)) return
+  const style = document.createElement('style')
+  style.id = PRINT_STYLE_ID
+  style.textContent = `
+    #${PRINT_ROOT_ID} {
+      display: none;
+    }
+    @media print {
+      @page {
+        size: 58mm auto;
+        margin: 0;
+      }
+      html, body {
+        display: block !important;
+        position: static !important;
+        overflow: visible !important;
+        height: auto !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+        width: 58mm !important;
+      }
+      body > *:not(#${PRINT_ROOT_ID}) {
+        display: none !important;
+      }
+      #${PRINT_ROOT_ID} {
+        display: block !important;
+        width: 58mm !important;
+        max-width: 58mm !important;
+        padding: 2mm 3mm 6mm !important;
+        margin: 0 !important;
+        box-sizing: border-box !important;
+        font-family: 'Courier New', Courier, monospace !important;
+        font-size: 11px !important;
+        line-height: 1.35 !important;
+        color: #000000 !important;
+        background: #ffffff !important;
+      }
+      #${PRINT_ROOT_ID} * {
+        box-sizing: border-box !important;
+        color: #000000 !important;
+      }
+      #${PRINT_ROOT_ID} .tp-center { text-align: center; }
+      #${PRINT_ROOT_ID} .tp-title { font-size: 14px; font-weight: bold; margin-bottom: 2px; }
+      #${PRINT_ROOT_ID} .tp-divider { border-top: 1px dashed #000; margin: 5px 0; }
+      #${PRINT_ROOT_ID} .tp-row { display: flex; justify-content: space-between; gap: 6px; }
+      #${PRINT_ROOT_ID} .tp-meta .tp-row span:first-child { width: 58px; flex-shrink: 0; }
+      #${PRINT_ROOT_ID} .tp-meta .tp-row span:last-child { text-align: left; flex: 1; }
+      #${PRINT_ROOT_ID} .tp-item { margin-bottom: 4px; }
+      #${PRINT_ROOT_ID} .tp-item-name { font-weight: bold; word-break: break-word; }
+      #${PRINT_ROOT_ID} .tp-total { font-size: 12px; font-weight: bold; }
+      #${PRINT_ROOT_ID} .tp-footer { margin-top: 8px; font-size: 10px; text-align: center; }
+    }
+  `
+  document.head.appendChild(style)
+}
+
 export function useThermalPrint() {
   const printThermal58mm = (invoice: CompletedInvoice, cashierName = 'kasir') => {
+    ensurePrintStyle()
+
+    let root = document.getElementById(PRINT_ROOT_ID)
+    if (!root) {
+      root = document.createElement('div')
+      root.id = PRINT_ROOT_ID
+      document.body.appendChild(root)
+    }
+
     const invNo = `INV-${invoice.id.slice(0, 8).toUpperCase()}`
     const paidAt = new Date(invoice.paid_at).toLocaleString('id-ID', {
       day: '2-digit',
@@ -16,12 +96,13 @@ export function useThermalPrint() {
       minute: '2-digit',
     })
 
-    const itemsHtml = invoice.items
+    const items = invoice.items || []
+    const itemsHtml = items
       .map(
         (item) => `
-        <div class="item">
-          <div class="item-name">${item.description}</div>
-          <div class="row">
+        <div class="tp-item">
+          <div class="tp-item-name">${escapeHtml(item.description)}</div>
+          <div class="tp-row">
             <span>${item.qty}x @${formatIDR(item.unit_price)}</span>
             <span>${formatIDR(item.subtotal)}</span>
           </div>
@@ -29,127 +110,69 @@ export function useThermalPrint() {
       )
       .join('')
 
-    const paymentLabel = (invoice.payment_method || '-').toUpperCase()
+    const paymentLabel = escapeHtml((invoice.payment_method || '-').toUpperCase())
+    const customerLabel = escapeHtml(invoice.customer_name || 'Walk-in')
+    const cashierLabel = escapeHtml(cashierName)
 
-    const html = `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>${invNo}</title>
-  <style>
-    @page {
-      size: 58mm auto;
-      margin: 0;
-    }
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-    body {
-      width: 58mm;
-      padding: 3mm 3mm 8mm;
-      font-family: 'Courier New', Courier, monospace;
-      font-size: 11px;
-      line-height: 1.35;
-      color: #000;
-      background: #fff;
-    }
-    .center { text-align: center; }
-    .bold { font-weight: bold; }
-    .title { font-size: 14px; font-weight: bold; margin-bottom: 2px; }
-    .divider {
-      border-top: 1px dashed #000;
-      margin: 5px 0;
-    }
-    .row {
-      display: flex;
-      justify-content: space-between;
-      gap: 6px;
-    }
-    .meta .row span:first-child { width: 58px; flex-shrink: 0; }
-    .meta .row span:last-child { text-align: left; flex: 1; }
-    .item { margin-bottom: 4px; }
-    .item-name { font-weight: bold; word-break: break-word; }
-    .total { font-size: 12px; font-weight: bold; }
-    .footer { margin-top: 8px; font-size: 10px; text-align: center; }
-  </style>
-</head>
-<body>
-  <div class="center">
-    <div class="title">ALPHA PETSHOP</div>
-    <div>Jl. Raya Dukuh Kupang Barat 21</div>
-    <div>WA 0851-7231-5621</div>
-  </div>
+    root.innerHTML = `
+      <div class="tp-center">
+        <div class="tp-title">ALPHA PETSHOP</div>
+        <div>Jl. Raya Dukuh Kupang Barat 21</div>
+        <div>WA 0851-7231-5621</div>
+      </div>
 
-  <div class="divider"></div>
+      <div class="tp-divider"></div>
 
-  <div class="meta">
-    <div class="row"><span>No Nota</span><span>: ${invNo}</span></div>
-    <div class="row"><span>Waktu</span><span>: ${paidAt}</span></div>
-    <div class="row"><span>Customer</span><span>: ${invoice.customer_name || 'Walk-in'}</span></div>
-    <div class="row"><span>Kasir</span><span>: ${cashierName}</span></div>
-  </div>
+      <div class="tp-meta">
+        <div class="tp-row"><span>No Nota</span><span>: ${escapeHtml(invNo)}</span></div>
+        <div class="tp-row"><span>Waktu</span><span>: ${escapeHtml(paidAt)}</span></div>
+        <div class="tp-row"><span>Customer</span><span>: ${customerLabel}</span></div>
+        <div class="tp-row"><span>Kasir</span><span>: ${cashierLabel}</span></div>
+      </div>
 
-  <div class="divider"></div>
+      <div class="tp-divider"></div>
 
-  ${itemsHtml}
+      ${itemsHtml}
 
-  <div class="divider"></div>
+      <div class="tp-divider"></div>
 
-  <div class="row">
-    <span>Subtotal (${invoice.items.length} Item)</span>
-    <span>${formatIDR(invoice.subtotal)}</span>
-  </div>
-  ${
-    invoice.discount_total > 0
-      ? `<div class="row"><span>Diskon</span><span>-${formatIDR(invoice.discount_total)}</span></div>`
-      : ''
-  }
-  <div class="row total">
-    <span>Total</span>
-    <span>${formatIDR(invoice.total)}</span>
-  </div>
+      <div class="tp-row">
+        <span>Subtotal (${items.length} Item)</span>
+        <span>${formatIDR(invoice.subtotal)}</span>
+      </div>
+      ${
+        invoice.discount_total > 0
+          ? `<div class="tp-row"><span>Diskon</span><span>-${formatIDR(invoice.discount_total)}</span></div>`
+          : ''
+      }
+      <div class="tp-row tp-total">
+        <span>Total</span>
+        <span>${formatIDR(invoice.total)}</span>
+      </div>
 
-  <div class="divider"></div>
+      <div class="tp-divider"></div>
 
-  <div class="row">
-    <span>${paymentLabel}</span>
-    <span>${formatIDR(invoice.payment_method === 'cash' ? invoice.received : invoice.total)}</span>
-  </div>
-  ${
-    invoice.payment_method === 'cash'
-      ? `<div class="row"><span>Kembalian</span><span>${formatIDR(invoice.change)}</span></div>`
-      : ''
-  }
+      <div class="tp-row">
+        <span>${paymentLabel}</span>
+        <span>${formatIDR(invoice.payment_method === 'cash' ? invoice.received : invoice.total)}</span>
+      </div>
+      ${
+        invoice.payment_method === 'cash'
+          ? `<div class="tp-row"><span>Kembalian</span><span>${formatIDR(invoice.change)}</span></div>`
+          : ''
+      }
 
-  <div class="divider"></div>
+      <div class="tp-divider"></div>
 
-  <div class="footer">
-    <div>Barang yang sudah dibeli tidak</div>
-    <div>dapat dikembalikan</div>
-    <div style="margin-top:4px;">Terbayar ${paidAt}</div>
-    <div>dicetak: ${cashierName}</div>
-  </div>
+      <div class="tp-footer">
+        <div>Barang yang sudah dibeli tidak</div>
+        <div>dapat dikembalikan</div>
+        <div style="margin-top:4px;">Terbayar ${escapeHtml(paidAt)}</div>
+        <div>dicetak: ${cashierLabel}</div>
+      </div>
+    `
 
-  <script>
-    window.onload = function () {
-      window.focus();
-      window.print();
-      setTimeout(function () { window.close(); }, 300);
-    };
-  </script>
-</body>
-</html>`
-
-    const win = window.open('', '_blank', 'width=320,height=600')
-    if (!win) {
-      throw new Error('Popup cetak diblokir browser. Izinkan popup untuk situs ini.')
-    }
-    win.document.open()
-    win.document.write(html)
-    win.document.close()
+    window.print()
   }
 
   return { printThermal58mm }
