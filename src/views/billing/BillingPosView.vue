@@ -25,6 +25,7 @@ import {
   UserPlus,
   Check,
   PawPrint,
+  Wallet,
 } from 'lucide-vue-next'
 
 type CatalogTab = 'retail' | 'medicine' | 'service'
@@ -52,6 +53,12 @@ interface PetOption {
   species: string
 }
 
+interface PendingInvoice extends Omit<Invoice, 'status'> {
+  status: 'draft' | 'unpaid' | 'partial'
+  paid_amount?: number
+  balance_due?: number
+}
+
 interface PosCartItem extends CartItem {
   is_grooming?: boolean
   staff_id?: string | null
@@ -75,7 +82,7 @@ let successTimer: ReturnType<typeof setTimeout> | null = null
 const retailProducts = ref<RetailProduct[]>([])
 const clinicMedicines = ref<ClinicMedicine[]>([])
 const services = ref<ServiceItem[]>([])
-const unpaidInvoices = ref<Invoice[]>([])
+const unpaidInvoices = ref<PendingInvoice[]>([])
 const employees = ref<StaffOption[]>([])
 const owners = ref<OwnerRow[]>([])
 const pets = ref<PetOption[]>([])
@@ -83,12 +90,17 @@ const pets = ref<PetOption[]>([])
 // Cart & checkout state
 const activeDraftId = ref<string | null>(null)
 const activeDraftVisitId = ref<string | null>(null)
+const activeDraftStatus = ref<'draft' | 'unpaid' | 'partial' | null>(null)
+const activeDraftPaidAmount = ref<number>(0)
 const selectedOwnerId = ref<string | null>(null)
 const customerName = ref('')
 const customerPhone = ref('')
 const cart = ref<PosCartItem[]>([])
 const discountType = ref<'amount' | 'percent'>('amount')
 const discountValue = ref<number>(0)
+const paymentMode = ref<'full' | 'deposit'>('full')
+const depositAmount = ref<number>(0)
+const depositNotes = ref<string>('')
 const paymentMethod = ref<'cash' | 'qris' | 'transfer' | 'card'>('cash')
 const amountReceived = ref<number>(0)
 const completedInvoice = ref<CompletedInvoice | null>(null)
@@ -204,7 +216,7 @@ const fetchAll = async () => {
       supabase.from('retail_products').select('*').eq('is_active', true).order('name'),
       supabase.from('clinic_medicines').select('*').order('name'),
       supabase.from('services').select('*').eq('is_active', true).order('name'),
-      supabase.from('invoices').select('*').in('status', ['draft', 'unpaid']).order('created_at', { ascending: false }),
+      supabase.from('invoices').select('*').in('status', ['draft', 'unpaid', 'partial']).order('created_at', { ascending: false }),
       supabase.from('employees').select('id, name, role').eq('is_active', true).order('name'),
       supabase.from('cashier_shifts').select('*').eq('status', 'open').order('opened_at', { ascending: false }).limit(1).maybeSingle(),
       supabase.from('owners').select('*').order('name'),
@@ -220,8 +232,8 @@ const fetchAll = async () => {
     if (sRes.error) errs.push(`Jasa: ${sRes.error.message}`)
     else services.value = (sRes.data ?? []) as ServiceItem[]
 
-    if (invRes.error) errs.push(`Draft invoice: ${invRes.error.message}`)
-    else unpaidInvoices.value = (invRes.data ?? []) as Invoice[]
+    if (invRes.error) errs.push(`Tagihan aktif/DP: ${invRes.error.message}`)
+    else unpaidInvoices.value = (invRes.data ?? []) as PendingInvoice[]
 
     if (empRes.error) errs.push(`Karyawan: ${empRes.error.message}`)
     else employees.value = (empRes.data ?? []) as StaffOption[]
@@ -324,6 +336,10 @@ const selectOwner = (owner: OwnerRow) => {
 }
 
 const clearSelectedOwner = () => {
+  if (activeDraftPaidAmount.value > 0) {
+    errorMsg.value = 'Pelanggan pada invoice DP aktif tidak dapat dilepas.'
+    return
+  }
   selectedOwnerId.value = null
   customerName.value = ''
   customerPhone.value = ''
@@ -414,25 +430,37 @@ const saveQuickOwner = async () => {
 const resetCart = () => {
   activeDraftId.value = null
   activeDraftVisitId.value = null
+  activeDraftStatus.value = null
+  activeDraftPaidAmount.value = 0
   cart.value = []
   selectedOwnerId.value = null
   customerName.value = ''
   customerPhone.value = ''
   discountValue.value = 0
+  paymentMode.value = 'full'
+  depositAmount.value = 0
+  depositNotes.value = ''
   amountReceived.value = 0
 }
 
-const loadDraftInvoice = async (inv: Invoice) => {
+const loadDraftInvoice = async (inv: PendingInvoice) => {
   errorMsg.value = null
   try {
     const { data: items, error } = await supabase.from('invoice_items').select('*').eq('invoice_id', inv.id)
     if (error) throw error
     activeDraftId.value = inv.id
     activeDraftVisitId.value = inv.visit_id ?? null
+    activeDraftStatus.value = inv.status
+    activeDraftPaidAmount.value = Math.max(0, Number(inv.paid_amount ?? 0))
     selectedOwnerId.value = inv.owner_id ?? null
     const matchedOwner = inv.owner_id ? owners.value.find((o) => o.id === inv.owner_id) ?? null : null
     customerName.value = inv.customer_name || matchedOwner?.name || ''
     customerPhone.value = matchedOwner?.phone_wa || ''
+    discountValue.value = 0
+    paymentMode.value = 'full'
+    depositAmount.value = 0
+    depositNotes.value = ''
+    amountReceived.value = 0
     cart.value = (items ?? []).map((it: any) => ({
       item_type: it.item_type,
       reference_id: it.reference_id,
@@ -447,7 +475,7 @@ const loadDraftInvoice = async (inv: Invoice) => {
       commission_amount: Number(it.commission_amount || 0),
     }))
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal memuat draft invoice'
+    errorMsg.value = err.message || 'Gagal memuat tagihan'
   }
 }
 
@@ -458,12 +486,121 @@ const discountTotal = computed(() => {
   return Math.min(cartSubtotal.value, discountValue.value)
 })
 const cartTotal = computed(() => Math.max(0, cartSubtotal.value - discountTotal.value))
-const cashChange = computed(() => (paymentMethod.value === 'cash' ? Math.max(0, amountReceived.value - cartTotal.value) : 0))
+const isOverpaid = computed(() => activeDraftPaidAmount.value > cartTotal.value)
+const remainingDue = computed(() => Math.max(0, cartTotal.value - activeDraftPaidAmount.value))
 
-const saveInvoice = async (status: 'draft' | 'paid') => {
+const effectivePaymentAmount = computed(() => {
+  if (paymentMode.value === 'deposit') return Math.max(0, Number(depositAmount.value || 0))
+  return remainingDue.value
+})
+
+const projectedRemainingBalance = computed(() =>
+  Math.max(0, remainingDue.value - effectivePaymentAmount.value)
+)
+
+const cashChange = computed(() =>
+  paymentMethod.value === 'cash' ? Math.max(0, amountReceived.value - effectivePaymentAmount.value) : 0
+)
+
+const primaryActionLabel = computed(() => {
+  if (saving.value) return 'Memproses...'
+  if (paymentMode.value === 'deposit') return activeDraftPaidAmount.value > 0 ? 'Simpan DP Tambahan' : 'Simpan DP'
+  if (activeDraftPaidAmount.value > 0) return remainingDue.value === 0 ? 'Selesaikan Tagihan' : 'Lunasi Sisa'
+  return 'Bayar Lunas'
+})
+
+const setDepositPreset = (preset: '25' | '50' | '50000' | '100000') => {
+  const base = remainingDue.value
+  if (base <= 1) return
+  if (preset === '25') depositAmount.value = Math.min(base - 1, Math.round(base * 0.25))
+  else if (preset === '50') depositAmount.value = Math.min(base - 1, Math.round(base * 0.5))
+  else depositAmount.value = Math.min(base - 1, Number(preset))
+}
+
+const saveInvoice = async (action: 'draft' | 'pay') => {
   if (cart.value.length === 0) return
-  if (status === 'paid' && paymentMethod.value === 'cash' && amountReceived.value < cartTotal.value) {
-    errorMsg.value = 'Uang diterima kurang dari total tagihan.'
+
+  const cashierName = activeShift.value?.opened_by || 'cashier'
+  const resolvedName = customerName.value.trim() || selectedOwner.value?.name || 'Walk-in Customer'
+  const prevPaid = activeDraftPaidAmount.value
+  const currentDraftId = activeDraftId.value
+  const itemsPayload = cart.value.map((item) => ({
+    item_type: item.item_type,
+    reference_id: item.reference_id,
+    description: item.description,
+    qty: item.qty,
+    unit_price: item.unit_price,
+    subtotal: item.subtotal,
+    staff_id: item.staff_id || null,
+    commission_rate: item.commission_rate || 0,
+    commission_amount: item.commission_amount || 0,
+  }))
+
+  if (action === 'draft') {
+    if (activeDraftStatus.value === 'partial') {
+      errorMsg.value = 'Invoice ini sudah memiliki DP aktif. Gunakan tombol Bayar / Simpan DP untuk memperbarui.'
+      return
+    }
+    saving.value = true
+    errorMsg.value = null
+    try {
+      const { error: rpcError } = await supabase.rpc('process_pos_checkout', {
+        p_customer_name: resolvedName,
+        p_owner_id: selectedOwnerId.value || null,
+        p_visit_id: activeDraftVisitId.value || null,
+        p_status: 'draft',
+        p_payment_method: null,
+        p_total_amount: cartTotal.value,
+        p_items: itemsPayload,
+        p_created_by: cashierName,
+      })
+      if (rpcError) throw rpcError
+
+      let draftCleanupWarning = ''
+      if (currentDraftId) {
+        const { error: delItemsErr } = await supabase.from('invoice_items').delete().eq('invoice_id', currentDraftId)
+        const { error: delInvErr } = await supabase.from('invoices').delete().eq('id', currentDraftId)
+        if (delItemsErr || delInvErr) {
+          draftCleanupWarning = `Draft baru tersimpan, tapi gagal menghapus draft lama: ${delItemsErr?.message || delInvErr?.message}`
+        }
+      }
+      resetCart()
+      await fetchAll()
+      if (draftCleanupWarning) errorMsg.value = draftCleanupWarning
+      else showSuccess(`Draft tagihan "${resolvedName}" berhasil disimpan.`)
+    } catch (err: any) {
+      errorMsg.value = err.message || 'Gagal menyimpan draft tagihan'
+    } finally {
+      saving.value = false
+    }
+    return
+  }
+
+  // Validation for pay / deposit / settlement
+  if (isOverpaid.value) {
+    errorMsg.value = `Total tagihan (${formatIDR(cartTotal.value)}) tidak boleh lebih kecil dari DP yang sudah dibayar (${formatIDR(prevPaid)}).`
+    return
+  }
+
+  const payAmt = effectivePaymentAmount.value
+
+  if (paymentMode.value === 'deposit') {
+    if (!selectedOwnerId.value && !customerName.value.trim()) {
+      errorMsg.value = 'Untuk transaksi DP, pilih atau isi nama pelanggan terlebih dahulu.'
+      return
+    }
+    if (payAmt <= 0) {
+      errorMsg.value = 'Nominal DP harus lebih dari 0.'
+      return
+    }
+    if (payAmt >= remainingDue.value) {
+      errorMsg.value = 'Nominal DP harus lebih kecil dari sisa tagihan. Pilih mode Lunas untuk bayar penuh.'
+      return
+    }
+  }
+
+  if (payAmt > 0 && paymentMethod.value === 'cash' && amountReceived.value < payAmt) {
+    errorMsg.value = 'Uang diterima kurang dari nominal yang harus dibayar.'
     return
   }
 
@@ -471,44 +608,66 @@ const saveInvoice = async (status: 'draft' | 'paid') => {
   errorMsg.value = null
   try {
     const now = new Date().toISOString()
-    const resolvedName = customerName.value.trim() || selectedOwner.value?.name || 'Walk-in Customer'
-    const itemsPayload = cart.value.map((item) => ({
-      item_type: item.item_type,
-      reference_id: item.reference_id,
-      description: item.description,
-      qty: item.qty,
-      unit_price: item.unit_price,
-      subtotal: item.subtotal,
-      staff_id: item.staff_id || null,
-      commission_rate: item.commission_rate || 0,
-      commission_amount: item.commission_amount || 0,
-    }))
+    const notesClean = depositNotes.value.trim() || null
+    const receivedVal = paymentMethod.value === 'cash' ? amountReceived.value : payAmt
+    const changeVal = paymentMethod.value === 'cash' ? cashChange.value : 0
+    let targetInvoiceId: string | null = null
 
-    // Atomic Checkout via PostgreSQL RPC
-    const { data: newInvoiceId, error: rpcError } = await supabase.rpc('process_pos_checkout', {
-      p_customer_name: resolvedName,
-      p_owner_id: selectedOwnerId.value || null,
-      p_visit_id: activeDraftVisitId.value || null,
-      p_status: status,
-      p_payment_method: status === 'paid' ? paymentMethod.value : null,
-      p_total_amount: cartTotal.value,
-      p_items: itemsPayload,
-      p_created_by: activeShift.value?.opened_by || 'cashier',
-    })
-    if (rpcError) throw rpcError
-
-    let draftCleanupWarning = ''
-    if (activeDraftId.value) {
-      const { error: delItemsErr } = await supabase.from('invoice_items').delete().eq('invoice_id', activeDraftId.value)
-      const { error: delInvErr } = await supabase.from('invoices').delete().eq('id', activeDraftId.value)
-      if (delItemsErr || delInvErr) {
-        draftCleanupWarning = `Transaksi tersimpan, tapi gagal menghapus draft lama: ${delItemsErr?.message || delInvErr?.message}`
-      }
+    if (currentDraftId) {
+      // Update existing draft / unpaid / partial invoice in place (preserves visit_id & DP payment records)
+      const { data: updatedId, error: rpcError } = await supabase.rpc('record_invoice_payment', {
+        p_invoice_id: currentDraftId,
+        p_customer_name: resolvedName,
+        p_owner_id: selectedOwnerId.value || null,
+        p_payment_method: paymentMethod.value,
+        p_total_amount: cartTotal.value,
+        p_payment_amount: payAmt,
+        p_received_amount: receivedVal,
+        p_change_amount: changeVal,
+        p_items: itemsPayload,
+        p_notes: notesClean,
+        p_created_by: cashierName,
+      })
+      if (rpcError) throw rpcError
+      targetInvoiceId = String(updatedId || currentDraftId)
+    } else if (paymentMode.value === 'deposit') {
+      const { data: newDepositId, error: rpcError } = await supabase.rpc('process_pos_deposit', {
+        p_customer_name: resolvedName,
+        p_owner_id: selectedOwnerId.value || null,
+        p_visit_id: null,
+        p_payment_method: paymentMethod.value,
+        p_total_amount: cartTotal.value,
+        p_deposit_amount: payAmt,
+        p_received_amount: receivedVal,
+        p_change_amount: changeVal,
+        p_items: itemsPayload,
+        p_notes: notesClean,
+        p_created_by: cashierName,
+      })
+      if (rpcError) throw rpcError
+      targetInvoiceId = String(newDepositId)
+    } else {
+      const { data: newInvoiceId, error: rpcError } = await supabase.rpc('process_pos_checkout', {
+        p_customer_name: resolvedName,
+        p_owner_id: selectedOwnerId.value || null,
+        p_visit_id: null,
+        p_status: 'paid',
+        p_payment_method: paymentMethod.value,
+        p_total_amount: cartTotal.value,
+        p_items: itemsPayload,
+        p_created_by: cashierName,
+      })
+      if (rpcError) throw rpcError
+      targetInvoiceId = String(newInvoiceId)
     }
 
-    if (status === 'paid' && newInvoiceId) {
+    if (targetInvoiceId) {
+      const rem = projectedRemainingBalance.value
+      const mode: 'full' | 'deposit' | 'settlement' =
+        rem > 0 ? 'deposit' : prevPaid > 0 ? 'settlement' : 'full'
+
       completedInvoice.value = {
-        id: String(newInvoiceId),
+        id: targetInvoiceId,
         customer_name: resolvedName,
         customer_phone: customerPhone.value.trim() || undefined,
         items: [...cart.value],
@@ -516,19 +675,23 @@ const saveInvoice = async (status: 'draft' | 'paid') => {
         discount_total: discountTotal.value,
         total: cartTotal.value,
         payment_method: paymentMethod.value,
-        received: paymentMethod.value === 'cash' ? amountReceived.value : cartTotal.value,
-        change: cashChange.value,
+        received: receivedVal,
+        change: changeVal,
         paid_at: now,
+        payment_mode: mode,
+        paid_before: prevPaid,
+        payment_amount: payAmt,
+        total_paid: prevPaid + payAmt,
+        remaining_balance: rem,
+        cashier_name: cashierName,
+        notes: notesClean || undefined,
       }
-    } else if (status === 'draft') {
-      showSuccess(`Draft tagihan "${resolvedName}" berhasil disimpan.`)
     }
 
     resetCart()
     await fetchAll()
-    if (draftCleanupWarning) errorMsg.value = draftCleanupWarning
   } catch (err: any) {
-    errorMsg.value = err.message || 'Gagal menyimpan invoice'
+    errorMsg.value = err.message || 'Gagal memproses pembayaran'
   } finally {
     saving.value = false
   }
@@ -558,7 +721,7 @@ onMounted(fetchAll)
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 print:hidden">
       <div>
         <h1 class="text-2xl font-semibold tracking-tight">Sales / Billing</h1>
-        <p class="text-sm text-muted-foreground">Walk-in retail checkout, clinic draft invoices, PDF & WhatsApp receipts.</p>
+        <p class="text-sm text-muted-foreground">Walk-in retail checkout, DP/deposit reservasi, tagihan klinik & struk 58mm/WA.</p>
       </div>
       <Button :variant="activeShift ? 'outline' : 'default'" size="sm" class="gap-1.5 w-fit" @click="showShiftModal = true">
         <Clock class="h-4 w-4" />
@@ -568,18 +731,27 @@ onMounted(fetchAll)
 
     <Card v-if="unpaidInvoices.length > 0" class="print:hidden">
       <CardHeader class="pb-3">
-        <CardTitle class="text-sm font-medium">Pending Draft / Unpaid Invoices ({{ unpaidInvoices.length }})</CardTitle>
+        <CardTitle class="text-sm font-medium">Pending Draft / DP Belum Lunas ({{ unpaidInvoices.length }})</CardTitle>
       </CardHeader>
       <CardContent class="flex flex-wrap gap-2">
         <button
           v-for="inv in unpaidInvoices"
           :key="inv.id"
           @click="loadDraftInvoice(inv)"
-          class="rounded-md border px-3 py-2 text-xs flex items-center gap-3 transition-colors"
+          class="rounded-md border px-3 py-2 text-xs flex items-center gap-2 transition-colors"
           :class="activeDraftId === inv.id ? 'border-primary bg-muted font-medium' : 'border-border hover:bg-muted/50'"
         >
+          <Badge
+            v-if="inv.status === 'partial'"
+            variant="outline"
+            class="text-[9px] px-1 py-0 border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+          >
+            DP
+          </Badge>
           <span>{{ inv.customer_name || 'Clinic Client' }}</span>
-          <span class="text-muted-foreground">{{ formatIDR(inv.total_amount) }}</span>
+          <span class="text-muted-foreground">
+            {{ inv.status === 'partial' ? 'Sisa ' + formatIDR(inv.balance_due ?? Math.max(0, inv.total_amount - (inv.paid_amount ?? 0))) : formatIDR(inv.total_amount) }}
+          </span>
         </button>
       </CardContent>
     </Card>
@@ -674,11 +846,29 @@ onMounted(fetchAll)
         <CardHeader class="pb-3 border-b border-border flex flex-row items-center justify-between">
           <CardTitle class="text-base flex items-center gap-2">
             <ReceiptText class="h-4 w-4" />
-            <span>{{ activeDraftId ? 'Draft Invoice' : 'Current Bill' }}</span>
+            <span>
+              {{ activeDraftStatus === 'partial' ? 'Pelunasan DP' : activeDraftId ? 'Draft Invoice' : 'Current Bill' }}
+            </span>
           </CardTitle>
           <button v-if="activeDraftId || cart.length > 0" @click="resetCart" class="text-xs text-muted-foreground hover:text-foreground">Clear</button>
         </CardHeader>
         <CardContent class="p-4 space-y-4">
+          <!-- Info banner saat membuka invoice DP aktif -->
+          <div
+            v-if="activeDraftStatus === 'partial' && activeDraftPaidAmount > 0"
+            class="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs space-y-1"
+          >
+            <div class="flex items-center justify-between font-medium text-amber-700 dark:text-amber-300">
+              <span>DP Sudah Masuk</span>
+              <span>{{ formatIDR(activeDraftPaidAmount) }}</span>
+            </div>
+            <div class="flex items-center justify-between font-bold">
+              <span>Sisa Pelunasan</span>
+              <span>{{ formatIDR(remainingDue) }}</span>
+            </div>
+            <p class="text-[10px] text-muted-foreground">Item tambahan bisa langsung dimasukkan ke keranjang sebelum pelunasan.</p>
+          </div>
+
           <!-- Customer Selection & Quick-Add -->
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-2">
@@ -714,6 +904,7 @@ onMounted(fetchAll)
                   </p>
                 </div>
                 <button
+                  v-if="activeDraftPaidAmount === 0"
                   type="button"
                   @click="clearSelectedOwner"
                   class="text-muted-foreground hover:text-foreground p-0.5 shrink-0"
@@ -738,7 +929,7 @@ onMounted(fetchAll)
           <div v-if="cart.length === 0" class="py-6 text-center text-xs text-muted-foreground border border-dashed border-border rounded-md">
             Click items on the left to add them to the bill.
           </div>
-          <div v-else class="space-y-3 max-h-64 overflow-y-auto pr-1">
+          <div v-else class="space-y-3 max-h-60 overflow-y-auto pr-1">
             <div v-for="(item, idx) in cart" :key="`${item.item_type}-${item.reference_id}`" class="flex flex-col gap-1.5 pb-2 border-b border-border last:border-0">
               <div class="flex items-start justify-between gap-2">
                 <span class="text-sm font-medium leading-tight">{{ item.description }}</span>
@@ -782,13 +973,75 @@ onMounted(fetchAll)
                 <span>Discount</span>
                 <span>-{{ formatIDR(discountTotal) }}</span>
               </div>
-              <div class="flex items-center justify-between text-base font-bold">
-                <span>Total</span>
+              <div class="flex items-center justify-between text-sm font-bold">
+                <span>{{ activeDraftPaidAmount > 0 ? 'Total Tagihan' : 'Total' }}</span>
                 <span>{{ formatIDR(cartTotal) }}</span>
               </div>
+              <div v-if="activeDraftPaidAmount > 0" class="flex justify-between text-muted-foreground">
+                <span>DP Sebelumnya</span>
+                <span>-{{ formatIDR(activeDraftPaidAmount) }}</span>
+              </div>
+              <div v-if="activeDraftPaidAmount > 0" class="flex justify-between text-base font-bold text-primary">
+                <span>Sisa Tagihan</span>
+                <span>{{ formatIDR(remainingDue) }}</span>
+              </div>
+              <p v-if="isOverpaid" class="text-[11px] text-destructive font-medium">
+                Total tagihan lebih kecil dari DP yang sudah masuk. Sesuaikan item/diskon.
+              </p>
             </div>
 
-            <div class="grid grid-cols-2 gap-1.5">
+            <!-- Toggle Mode Bayar: Lunas vs DP / Deposit -->
+            <div v-if="remainingDue > 1" class="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                @click="paymentMode = 'full'"
+                class="h-8 rounded-md border text-xs font-medium transition-colors"
+                :class="paymentMode === 'full' ? 'bg-primary text-primary-foreground border-primary' : 'border-border text-muted-foreground hover:text-foreground'"
+              >
+                {{ activeDraftPaidAmount > 0 ? 'Lunasi Sisa' : 'Bayar Lunas' }}
+              </button>
+              <button
+                type="button"
+                @click="paymentMode = 'deposit'"
+                class="h-8 rounded-md border text-xs font-medium inline-flex items-center justify-center gap-1 transition-colors"
+                :class="paymentMode === 'deposit' ? 'bg-amber-600 text-white border-amber-600' : 'border-border text-muted-foreground hover:text-foreground'"
+              >
+                <Wallet class="h-3.5 w-3.5" />
+                <span>{{ activeDraftPaidAmount > 0 ? 'Tambah DP' : 'Bayar DP' }}</span>
+              </button>
+            </div>
+
+            <!-- Form Input DP / Deposit -->
+            <div
+              v-if="paymentMode === 'deposit' && remainingDue > 1"
+              class="rounded-md border border-amber-500/40 bg-amber-500/5 p-2.5 space-y-2"
+            >
+              <div class="flex flex-wrap gap-1">
+                <button type="button" class="px-2 py-0.5 rounded border border-border bg-background text-[10px] hover:bg-muted" @click="setDepositPreset('25')">25%</button>
+                <button type="button" class="px-2 py-0.5 rounded border border-border bg-background text-[10px] hover:bg-muted" @click="setDepositPreset('50')">50%</button>
+                <button v-if="remainingDue > 50000" type="button" class="px-2 py-0.5 rounded border border-border bg-background text-[10px] hover:bg-muted" @click="setDepositPreset('50000')">50rb</button>
+                <button v-if="remainingDue > 100000" type="button" class="px-2 py-0.5 rounded border border-border bg-background text-[10px] hover:bg-muted" @click="setDepositPreset('100000')">100rb</button>
+              </div>
+              <div class="space-y-1">
+                <label class="text-[11px] font-medium">Nominal DP (Rp)</label>
+                <Input v-model.number="depositAmount" type="number" min="1" step="1" placeholder="Contoh: 50000" class="h-8 text-xs bg-background" />
+              </div>
+              <Input v-model="depositNotes" placeholder="Catatan reservasi (mis: Grooming / Pet Hotel 2 mlm)" class="h-7 text-[11px] bg-background" />
+              <div class="flex justify-between text-[11px]">
+                <span class="text-muted-foreground">Sisa setelah DP</span>
+                <span
+                  class="font-semibold"
+                  :class="depositAmount >= remainingDue ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'"
+                >
+                  {{ formatIDR(projectedRemainingBalance) }}
+                </span>
+              </div>
+              <p v-if="!selectedOwnerId && !customerName.trim()" class="text-[10px] text-amber-600 dark:text-amber-400">
+                * Wajib pilih atau isi nama pelanggan untuk transaksi DP.
+              </p>
+            </div>
+
+            <div v-if="effectivePaymentAmount > 0" class="grid grid-cols-2 gap-1.5">
               <button
                 v-for="m in (['cash', 'qris', 'transfer', 'card'] as const)" :key="m" type="button" @click="paymentMethod = m"
                 class="rounded-md border px-2 py-1.5 text-xs font-medium uppercase transition-colors"
@@ -798,10 +1051,10 @@ onMounted(fetchAll)
               </button>
             </div>
 
-            <div v-if="paymentMethod === 'cash'" class="space-y-1">
+            <div v-if="paymentMethod === 'cash' && effectivePaymentAmount > 0" class="space-y-1">
               <div class="flex gap-1.5">
-                <Input v-model.number="amountReceived" type="number" min="0" step="1" placeholder="Uang diterima" class="h-8 text-xs flex-1" />
-                <Button type="button" variant="outline" size="sm" class="h-8 px-2.5 text-[11px] shrink-0" @click="amountReceived = cartTotal">
+                <Input v-model.number="amountReceived" type="number" min="0" step="1" placeholder="Uang diterima (Rp)" class="h-8 text-xs flex-1" />
+                <Button type="button" variant="outline" size="sm" class="h-8 px-2.5 text-[11px] shrink-0" @click="amountReceived = effectivePaymentAmount">
                   Uang Pas
                 </Button>
               </div>
@@ -809,12 +1062,23 @@ onMounted(fetchAll)
             </div>
 
             <div class="flex gap-2">
-              <Button variant="outline" class="gap-1.5" :disabled="cart.length === 0 || saving" @click="saveInvoice('draft')">
+              <Button
+                v-if="activeDraftStatus !== 'partial'"
+                variant="outline"
+                class="gap-1.5"
+                :disabled="cart.length === 0 || saving"
+                @click="saveInvoice('draft')"
+              >
                 <PauseCircle class="h-4 w-4" />
                 <span>Hold</span>
               </Button>
-              <Button class="flex-1" :disabled="cart.length === 0 || saving" @click="saveInvoice('paid')">
-                {{ saving ? 'Processing...' : 'Complete Payment' }}
+              <Button
+                class="flex-1"
+                :class="paymentMode === 'deposit' ? 'bg-amber-600 hover:bg-amber-700 text-white' : ''"
+                :disabled="cart.length === 0 || saving || isOverpaid"
+                @click="saveInvoice('pay')"
+              >
+                {{ primaryActionLabel }}
               </Button>
             </div>
           </div>
@@ -849,7 +1113,6 @@ onMounted(fetchAll)
             </Button>
           </div>
 
-          <!-- Filter Grup Chips -->
           <div class="flex flex-wrap gap-1.5 shrink-0">
             <button
               type="button"
@@ -879,7 +1142,6 @@ onMounted(fetchAll)
             </button>
           </div>
 
-          <!-- Daftar Pelanggan -->
           <div class="overflow-y-auto flex-1 space-y-1.5 pr-1 min-h-[160px]">
             <div v-if="filteredOwners.length === 0" class="py-8 text-center space-y-2 border border-dashed border-border rounded-md">
               <p class="text-xs text-muted-foreground">Tidak ada pelanggan yang cocok.</p>
@@ -906,7 +1168,7 @@ onMounted(fetchAll)
                 </div>
                 <p class="text-xs text-muted-foreground">
                   {{ owner.phone_wa || 'Belum ada WA' }}
-                  <span v-if="owner.address"> Â· {{ owner.address }}</span>
+                  <span v-if="owner.address"> · {{ owner.address }}</span>
                 </p>
                 <p v-if="getOwnerPets(owner.id).length > 0" class="text-[11px] text-muted-foreground flex items-center gap-1">
                   <PawPrint class="h-3 w-3 shrink-0" />
@@ -991,7 +1253,6 @@ onMounted(fetchAll)
               <Input v-model="quickOwnerForm.notes" placeholder="Preferensi, alergi, dll..." />
             </div>
 
-            <!-- Opsional sekalian daftar 1 hewan -->
             <div class="rounded-md border border-border p-2.5 space-y-2.5">
               <label class="flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
                 <input v-model="quickAddPet" type="checkbox" class="rounded border-input" />

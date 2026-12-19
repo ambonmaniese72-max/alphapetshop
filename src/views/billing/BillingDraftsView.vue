@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { supabase } from '@/lib/supabase'
@@ -14,13 +14,15 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { RefreshCw, ArrowRight, Trash2 } from 'lucide-vue-next'
+import { RefreshCw, ArrowRight, Trash2, Ban, X } from 'lucide-vue-next'
 
 interface InvoiceRow {
   id: string
   customer_name: string | null
-  status: string
+  status: 'draft' | 'unpaid' | 'partial'
   total_amount: number
+  paid_amount: number
+  balance_due: number
   created_at: string
 }
 
@@ -28,44 +30,80 @@ const router = useRouter()
 const { locale } = useI18n()
 
 const loading = ref(false)
+const voidingId = ref<string | null>(null)
+const statusFilter = ref<'all' | 'partial' | 'draft'>('all')
 const invoices = ref<InvoiceRow[]>([])
 const errorMsg = ref('')
+const successMsg = ref('')
+let successTimer: ReturnType<typeof setTimeout> | null = null
+
+const showSuccess = (msg: string) => {
+  successMsg.value = msg
+  if (successTimer) clearTimeout(successTimer)
+  successTimer = setTimeout(() => {
+    successMsg.value = ''
+  }, 4000)
+}
 
 const text = computed(() =>
   locale.value === 'en'
     ? {
-        title: 'Clinic Drafts & Hold Bills',
-        subtitle: 'Unpaid invoices from medical visits and held transactions.',
+        title: 'Clinic Drafts, Hold & DP Bills',
+        subtitle: 'Unpaid invoices from medical visits, held bills, and partial DP reservations.',
         refresh: 'Refresh',
-        empty: 'No draft or unpaid invoices found.',
+        tabAll: 'All',
+        tabPartial: 'DP / Partial',
+        tabDraft: 'Draft / Hold',
+        empty: 'No pending drafts or DP invoices found.',
         colNo: 'Invoice ID',
         colCustomer: 'Customer',
         colStatus: 'Status',
         colTotal: 'Total',
+        colPaid: 'DP Paid',
+        colDue: 'Balance Due',
         colDate: 'Date',
         colAction: 'Action',
         resume: 'Open in POS',
+        settle: 'Settle in POS',
         walkIn: 'Walk-in Customer',
         confirmDelete: 'Delete this draft invoice?',
+        voidPrompt: 'Reason for voiding this DP invoice:',
+        voidDefaultReason: 'Reservation cancelled',
+        voidSuccess: 'DP invoice voided.',
       }
     : {
-        title: 'Tagihan Klinik (Draft & Hold)',
-        subtitle: 'Daftar tagihan belum lunas dari rekam medis dan transaksi yang ditahan.',
+        title: 'Tagihan Klinik, Draft & DP',
+        subtitle: 'Daftar tagihan belum lunas dari rekam medis, transaksi hold, dan reservasi DP.',
         refresh: 'Muat Ulang',
-        empty: 'Tidak ada tagihan draft atau belum lunas.',
+        tabAll: 'Semua',
+        tabPartial: 'DP / Belum Lunas',
+        tabDraft: 'Draft / Hold',
+        empty: 'Tidak ada tagihan draft atau DP yang aktif.',
         colNo: 'ID Invoice',
         colCustomer: 'Pelanggan',
         colStatus: 'Status',
         colTotal: 'Total',
+        colPaid: 'DP Masuk',
+        colDue: 'Sisa Tagihan',
         colDate: 'Tanggal',
         colAction: 'Aksi',
         resume: 'Buka di Kasir',
+        settle: 'Lunasi',
         walkIn: 'Pelanggan Umum',
         confirmDelete: 'Hapus draft tagihan ini?',
+        voidPrompt: 'Alasan membatalkan invoice DP ini:',
+        voidDefaultReason: 'Reservasi dibatalkan',
+        voidSuccess: 'Invoice DP berhasil dibatalkan (void).',
       }
 )
 
 const shortInv = (id: string) => `INV-${id.slice(0, 8).toUpperCase()}`
+
+const filteredInvoices = computed(() => {
+  if (statusFilter.value === 'all') return invoices.value
+  if (statusFilter.value === 'partial') return invoices.value.filter((i) => i.status === 'partial')
+  return invoices.value.filter((i) => i.status === 'draft' || i.status === 'unpaid')
+})
 
 const formatRp = (val: number) =>
   new Intl.NumberFormat('id-ID', {
@@ -88,14 +126,18 @@ const fetchDrafts = async () => {
   errorMsg.value = ''
   const { data, error } = await supabase
     .from('invoices')
-    .select('id, customer_name, status, total_amount, created_at')
-    .in('status', ['draft', 'unpaid'])
+    .select('id, customer_name, status, total_amount, paid_amount, balance_due, created_at')
+    .in('status', ['draft', 'unpaid', 'partial'])
     .order('created_at', { ascending: false })
 
   if (error) {
     errorMsg.value = error.message
   } else {
-    invoices.value = (data ?? []) as InvoiceRow[]
+    invoices.value = ((data ?? []) as any[]).map((r) => ({
+      ...r,
+      paid_amount: Number(r.paid_amount ?? 0),
+      balance_due: Number(r.balance_due ?? Math.max(0, Number(r.total_amount ?? 0) - Number(r.paid_amount ?? 0))),
+    }))
   }
   loading.value = false
 }
@@ -106,10 +148,43 @@ const openInPos = (id: string) => {
 
 const deleteDraft = async (id: string) => {
   if (!confirm(text.value.confirmDelete)) return
-  await supabase.from('invoice_items').delete().eq('invoice_id', id)
+  errorMsg.value = ''
+  const { error: delItemsErr } = await supabase.from('invoice_items').delete().eq('invoice_id', id)
+  if (delItemsErr) {
+    errorMsg.value = delItemsErr.message
+    return
+  }
   const { error } = await supabase.from('invoices').delete().eq('id', id)
-  if (!error) {
-    invoices.value = invoices.value.filter((i) => i.id !== id)
+  if (error) {
+    errorMsg.value = error.message
+    return
+  }
+  invoices.value = invoices.value.filter((i) => i.id !== id)
+  showSuccess('Draft berhasil dihapus.')
+}
+
+const voidDpInvoice = async (inv: InvoiceRow) => {
+  const reason = window.prompt(
+    `${text.value.voidPrompt}\n\n${shortInv(inv.id)} - ${inv.customer_name || text.value.walkIn} (DP ${formatRp(inv.paid_amount)})`,
+    text.value.voidDefaultReason
+  )
+  if (reason === null) return
+
+  voidingId.value = inv.id
+  errorMsg.value = ''
+  try {
+    const { error } = await supabase.rpc('void_invoice', {
+      p_invoice_id: inv.id,
+      p_reason: reason.trim() || text.value.voidDefaultReason,
+      p_voided_by: 'cashier',
+    })
+    if (error) throw error
+    showSuccess(`${shortInv(inv.id)}: ${text.value.voidSuccess}`)
+    await fetchDrafts()
+  } catch (err: any) {
+    errorMsg.value = err.message || 'Gagal membatalkan invoice DP'
+  } finally {
+    voidingId.value = null
   }
 }
 
@@ -118,6 +193,22 @@ onMounted(fetchDrafts)
 
 <template>
   <div class="space-y-4">
+    <!-- Toast Notifications -->
+    <div
+      v-if="errorMsg"
+      class="fixed top-4 right-4 z-50 max-w-sm rounded-lg border border-destructive/40 bg-destructive text-destructive-foreground px-4 py-3 text-sm shadow-lg flex items-start gap-3"
+    >
+      <span class="flex-1 break-words">{{ errorMsg }}</span>
+      <button type="button" @click="errorMsg = ''"><X class="h-4 w-4" /></button>
+    </div>
+    <div
+      v-if="successMsg"
+      class="fixed top-4 right-4 z-50 max-w-sm rounded-lg border border-border bg-primary text-primary-foreground px-4 py-3 text-sm shadow-lg flex items-start gap-3"
+    >
+      <span class="flex-1 break-words">{{ successMsg }}</span>
+      <button type="button" @click="successMsg = ''"><X class="h-4 w-4" /></button>
+    </div>
+
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
       <div>
         <h1 class="text-2xl font-semibold tracking-tight">{{ text.title }}</h1>
@@ -129,14 +220,36 @@ onMounted(fetchDrafts)
       </Button>
     </div>
 
+    <div class="inline-flex rounded-md border border-border p-1 bg-muted/40 w-fit">
+      <button
+        @click="statusFilter = 'all'"
+        class="px-3 py-1.5 text-sm font-medium rounded-sm transition-colors"
+        :class="statusFilter === 'all' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+      >
+        {{ text.tabAll }} ({{ invoices.length }})
+      </button>
+      <button
+        @click="statusFilter = 'partial'"
+        class="px-3 py-1.5 text-sm font-medium rounded-sm transition-colors"
+        :class="statusFilter === 'partial' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+      >
+        {{ text.tabPartial }} ({{ invoices.filter((i) => i.status === 'partial').length }})
+      </button>
+      <button
+        @click="statusFilter = 'draft'"
+        class="px-3 py-1.5 text-sm font-medium rounded-sm transition-colors"
+        :class="statusFilter === 'draft' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+      >
+        {{ text.tabDraft }} ({{ invoices.filter((i) => i.status !== 'partial').length }})
+      </button>
+    </div>
+
     <Card>
       <CardHeader class="pb-2">
         <CardTitle class="text-base">{{ text.title }}</CardTitle>
       </CardHeader>
       <CardContent>
-        <p v-if="errorMsg" class="text-sm text-destructive mb-3">{{ errorMsg }}</p>
-
-        <div v-if="!loading && invoices.length === 0" class="py-10 text-center text-sm text-muted-foreground">
+        <div v-if="!loading && filteredInvoices.length === 0" class="py-10 text-center text-sm text-muted-foreground">
           {{ text.empty }}
         </div>
 
@@ -148,28 +261,51 @@ onMounted(fetchDrafts)
                 <TableHead>{{ text.colCustomer }}</TableHead>
                 <TableHead>{{ text.colStatus }}</TableHead>
                 <TableHead>{{ text.colTotal }}</TableHead>
+                <TableHead>{{ text.colPaid }}</TableHead>
+                <TableHead>{{ text.colDue }}</TableHead>
                 <TableHead>{{ text.colDate }}</TableHead>
                 <TableHead class="text-right">{{ text.colAction }}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              <TableRow v-for="inv in invoices" :key="inv.id">
+              <TableRow v-for="inv in filteredInvoices" :key="inv.id">
                 <TableCell class="font-mono text-xs font-medium">{{ shortInv(inv.id) }}</TableCell>
                 <TableCell>{{ inv.customer_name || text.walkIn }}</TableCell>
                 <TableCell>
-                  <Badge variant="outline" class="uppercase text-[11px] bg-accent text-accent-foreground border-border">
-                    {{ inv.status }}
+                  <Badge
+                    variant="outline"
+                    class="uppercase text-[11px]"
+                    :class="inv.status === 'partial' ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400' : 'bg-accent text-accent-foreground border-border'"
+                  >
+                    {{ inv.status === 'partial' ? 'DP' : inv.status }}
                   </Badge>
                 </TableCell>
-                <TableCell class="font-semibold">{{ formatRp(inv.total_amount) }}</TableCell>
-                <TableCell class="text-sm text-muted-foreground">{{ formatDate(inv.created_at) }}</TableCell>
+                <TableCell class="font-medium">{{ formatRp(inv.total_amount) }}</TableCell>
+                <TableCell class="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  {{ inv.paid_amount > 0 ? formatRp(inv.paid_amount) : '-' }}
+                </TableCell>
+                <TableCell class="font-semibold" :class="inv.status === 'partial' ? 'text-amber-600 dark:text-amber-400' : ''">
+                  {{ formatRp(inv.balance_due) }}
+                </TableCell>
+                <TableCell class="text-sm text-muted-foreground whitespace-nowrap">{{ formatDate(inv.created_at) }}</TableCell>
                 <TableCell class="text-right">
                   <div class="flex justify-end gap-2">
                     <Button size="sm" variant="default" class="gap-1.5" @click="openInPos(inv.id)">
-                      <span>{{ text.resume }}</span>
+                      <span>{{ inv.status === 'partial' ? text.settle : text.resume }}</span>
                       <ArrowRight class="h-3.5 w-3.5" />
                     </Button>
-                    <Button size="sm" variant="outline" @click="deleteDraft(inv.id)">
+                    <Button
+                      v-if="inv.status === 'partial'"
+                      size="sm"
+                      variant="outline"
+                      class="gap-1 text-destructive hover:text-destructive"
+                      :disabled="voidingId === inv.id"
+                      @click="voidDpInvoice(inv)"
+                    >
+                      <Ban class="h-3.5 w-3.5" />
+                      <span>Void</span>
+                    </Button>
+                    <Button v-else size="sm" variant="outline" @click="deleteDraft(inv.id)">
                       <Trash2 class="h-4 w-4 text-destructive" />
                     </Button>
                   </div>

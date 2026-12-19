@@ -1,10 +1,11 @@
-﻿<script setup lang="ts">
-import { ref } from 'vue'
+<script setup lang="ts">
+import { ref, computed } from 'vue'
 import type { CartItem } from '@/types/database'
 import { useReceiptPdf, type ReceiptData } from '@/composables/useReceiptPdf'
 import { useReceiptImage } from '@/composables/useReceiptImage'
 import { useThermalPrint } from '@/composables/useThermalPrint'
 import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { CheckCircle2, Printer, FileDown, MessageCircle, ImageDown, Share2 } from 'lucide-vue-next'
 
@@ -20,6 +21,13 @@ export interface CompletedInvoice {
   received: number
   change: number
   paid_at: string
+  payment_mode?: 'full' | 'deposit' | 'settlement'
+  paid_before?: number
+  payment_amount?: number
+  total_paid?: number
+  remaining_balance?: number
+  cashier_name?: string
+  notes?: string
 }
 
 const props = defineProps<{
@@ -45,7 +53,34 @@ const showNotice = (msg: string, type: 'info' | 'error' = 'info', duration = 300
 }
 
 const formatIDR = (val: number) =>
-  new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(val)
+  new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(val || 0)
+
+const isDeposit = computed(() => {
+  if (!props.invoice) return false
+  return props.invoice.payment_mode === 'deposit' || (props.invoice.remaining_balance ?? 0) > 0
+})
+
+const isSettlement = computed(() => {
+  if (!props.invoice || isDeposit.value) return false
+  return props.invoice.payment_mode === 'settlement'
+})
+
+const paidBefore = computed(() => Math.max(0, Number(props.invoice?.paid_before ?? 0)))
+const payAmount = computed(() => {
+  if (!props.invoice) return 0
+  if (typeof props.invoice.payment_amount === 'number') return props.invoice.payment_amount
+  if (isDeposit.value) return Math.min(props.invoice.total, props.invoice.received)
+  return props.invoice.total
+})
+const remainingBalance = computed(() => Math.max(0, Number(props.invoice?.remaining_balance ?? 0)))
+
+const normalizeWaPhone = (phone?: string) => {
+  const digits = (phone || '').replace(/\D/g, '')
+  if (!digits) return ''
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`
+  if (digits.startsWith('8')) return `62${digits}`
+  return digits
+}
 
 const toReceiptData = (inv: CompletedInvoice): ReceiptData => ({
   invoiceNumber: `INV-${inv.id.slice(0, 8).toUpperCase()}`,
@@ -62,9 +97,47 @@ const toReceiptData = (inv: CompletedInvoice): ReceiptData => ({
   discountTotal: inv.discount_total,
   total: inv.total,
   paymentMethod: inv.payment_method.toUpperCase(),
-  amountPaid: inv.received,
+  amountPaid: inv.payment_method === 'cash' ? inv.received : (inv.payment_amount ?? inv.total),
   change: inv.change,
 })
+
+const buildDpWhatsAppUrl = (inv: CompletedInvoice) => {
+  const invNo = `INV-${inv.id.slice(0, 8).toUpperCase()}`
+  const dateStr = new Date(inv.paid_at).toLocaleString('id-ID')
+  const title = isDeposit.value ? 'STRUK DP / DEPOSIT' : 'STRUK PELUNASAN'
+  const lines = [
+    `*ALPHA PET SHOP*`,
+    `Jl. Raya Dukuh Kupang Barat 21, Surabaya`,
+    `--------------------------------`,
+    `*${title}*`,
+    `No. Nota: ${invNo}`,
+    `Tanggal: ${dateStr}`,
+    `Pelanggan: ${inv.customer_name}`,
+    `--------------------------------`,
+    ...inv.items.map((it) => `• ${it.description} (${it.qty} ${it.unit}) - ${formatIDR(it.subtotal)}`),
+    `--------------------------------`,
+    ...(inv.discount_total > 0
+      ? [`Subtotal: ${formatIDR(inv.subtotal)}`, `Diskon: -${formatIDR(inv.discount_total)}`]
+      : []),
+    `*Total Tagihan: ${formatIDR(inv.total)}*`,
+    ...(paidBefore.value > 0 ? [`DP Sebelumnya: ${formatIDR(paidBefore.value)}`] : []),
+    `${isDeposit.value ? 'DP Dibayar' : 'Pelunasan'} (${inv.payment_method.toUpperCase()}): ${formatIDR(payAmount.value)}`,
+    ...(inv.payment_method === 'cash' && inv.change > 0
+      ? [`Diterima: ${formatIDR(inv.received)}`, `Kembalian: ${formatIDR(inv.change)}`]
+      : []),
+    isDeposit.value
+      ? `*SISA TAGIHAN: ${formatIDR(remainingBalance.value)}*`
+      : `*STATUS: LUNAS*`,
+    ...(inv.notes ? [`Catatan: ${inv.notes}`] : []),
+    `--------------------------------`,
+    isDeposit.value
+      ? `Simpan pesan ini sebagai bukti DP untuk pelunasan.`
+      : `Terima kasih telah berkunjung ke Alpha Pet Shop.`,
+  ]
+  const waPhone = normalizeWaPhone(inv.customer_phone)
+  const text = encodeURIComponent(lines.join('\n'))
+  return waPhone ? `https://wa.me/${waPhone}?text=${text}` : `https://wa.me/?text=${text}`
+}
 
 const handleDownloadPdf = () => {
   if (!props.invoice) return
@@ -95,14 +168,17 @@ const handleShareImageWa = async () => {
 
 const handleSendWhatsApp = () => {
   if (!props.invoice) return
-  const url = buildWhatsAppUrl(toReceiptData(props.invoice))
+  const url =
+    isDeposit.value || isSettlement.value
+      ? buildDpWhatsAppUrl(props.invoice)
+      : buildWhatsAppUrl(toReceiptData(props.invoice))
   window.open(url, '_blank', 'noopener,noreferrer')
 }
 
 const printReceipt = () => {
   if (!props.invoice) return
   try {
-    printThermal58mm(props.invoice)
+    printThermal58mm(props.invoice, props.invoice.cashier_name || 'kasir')
   } catch (err: any) {
     showNotice(err?.message || 'Gagal membuka print thermal 58mm.', 'error', 4500)
   }
@@ -111,14 +187,30 @@ const printReceipt = () => {
 
 <template>
   <div v-if="invoice" class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 print:static print:bg-white print:p-0">
-    <Card class="w-full max-w-sm bg-background border-border print:border-0 print:shadow-none print:max-w-full">
-      <CardHeader class="text-center pb-2 border-b border-dashed border-border">
-        <div class="flex justify-center mb-2 print:hidden">
-          <CheckCircle2 class="h-8 w-8 text-primary" />
+    <Card class="w-full max-w-sm bg-background border-border max-h-[92vh] overflow-y-auto print:border-0 print:shadow-none print:max-w-full">
+      <CardHeader class="text-center pb-2 border-b border-dashed border-border space-y-1">
+        <div class="flex justify-center mb-1 print:hidden">
+          <CheckCircle2 class="h-8 w-8" :class="isDeposit ? 'text-amber-500' : 'text-primary'" />
         </div>
         <CardTitle class="text-base font-bold">ALPHA PET SHOP</CardTitle>
         <p class="text-xs text-muted-foreground">Jl. Raya Dukuh Kupang Barat 21, Surabaya</p>
-        <p class="text-[11px] text-muted-foreground font-mono">INV-{{ invoice.id.slice(0, 8).toUpperCase() }}</p>
+        <div class="flex items-center justify-center gap-2 pt-0.5">
+          <p class="text-[11px] text-muted-foreground font-mono">INV-{{ invoice.id.slice(0, 8).toUpperCase() }}</p>
+          <Badge
+            v-if="isDeposit"
+            variant="outline"
+            class="text-[10px] px-1.5 py-0 border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+          >
+            DP / BELUM LUNAS
+          </Badge>
+          <Badge
+            v-else-if="isSettlement"
+            variant="outline"
+            class="text-[10px] px-1.5 py-0 border-emerald-500/50 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+          >
+            PELUNASAN (LUNAS)
+          </Badge>
+        </div>
       </CardHeader>
       <CardContent class="p-4 space-y-3 text-xs">
         <div class="flex justify-between">
@@ -147,20 +239,78 @@ const printReceipt = () => {
             <span>-{{ formatIDR(invoice.discount_total) }}</span>
           </div>
           <div class="flex justify-between text-sm font-bold pt-1">
-            <span>TOTAL</span>
+            <span>{{ isDeposit || isSettlement ? 'TOTAL TAGIHAN' : 'TOTAL' }}</span>
             <span>{{ formatIDR(invoice.total) }}</span>
           </div>
-          <div class="flex justify-between uppercase">
-            <span class="text-muted-foreground">Paid ({{ invoice.payment_method }})</span>
-            <span>{{ formatIDR(invoice.received) }}</span>
-          </div>
-          <div v-if="invoice.payment_method === 'cash'" class="flex justify-between">
-            <span class="text-muted-foreground">Change</span>
-            <span>{{ formatIDR(invoice.change) }}</span>
-          </div>
+
+          <template v-if="isDeposit">
+            <div v-if="paidBefore > 0" class="flex justify-between text-muted-foreground">
+              <span>DP Sebelumnya</span>
+              <span>{{ formatIDR(paidBefore) }}</span>
+            </div>
+            <div class="flex justify-between uppercase">
+              <span class="text-muted-foreground">DP Dibayar ({{ invoice.payment_method }})</span>
+              <span>{{ formatIDR(payAmount) }}</span>
+            </div>
+            <div v-if="invoice.payment_method === 'cash'" class="flex justify-between text-muted-foreground">
+              <span>Uang Diterima</span>
+              <span>{{ formatIDR(invoice.received) }}</span>
+            </div>
+            <div v-if="invoice.payment_method === 'cash'" class="flex justify-between text-muted-foreground">
+              <span>Kembalian</span>
+              <span>{{ formatIDR(invoice.change) }}</span>
+            </div>
+            <div class="flex justify-between text-sm font-bold pt-1.5 mt-1 border-t border-dashed border-border text-amber-600 dark:text-amber-400">
+              <span>SISA TAGIHAN</span>
+              <span>{{ formatIDR(remainingBalance) }}</span>
+            </div>
+          </template>
+
+          <template v-else-if="isSettlement">
+            <div class="flex justify-between text-muted-foreground">
+              <span>DP Sebelumnya</span>
+              <span>{{ formatIDR(paidBefore) }}</span>
+            </div>
+            <div class="flex justify-between uppercase">
+              <span class="text-muted-foreground">Pelunasan ({{ invoice.payment_method }})</span>
+              <span>{{ formatIDR(payAmount) }}</span>
+            </div>
+            <div v-if="invoice.payment_method === 'cash'" class="flex justify-between text-muted-foreground">
+              <span>Uang Diterima</span>
+              <span>{{ formatIDR(invoice.received) }}</span>
+            </div>
+            <div v-if="invoice.payment_method === 'cash'" class="flex justify-between text-muted-foreground">
+              <span>Kembalian</span>
+              <span>{{ formatIDR(invoice.change) }}</span>
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="flex justify-between uppercase">
+              <span class="text-muted-foreground">Paid ({{ invoice.payment_method }})</span>
+              <span>{{ formatIDR(invoice.received) }}</span>
+            </div>
+            <div v-if="invoice.payment_method === 'cash'" class="flex justify-between">
+              <span class="text-muted-foreground">Change</span>
+              <span>{{ formatIDR(invoice.change) }}</span>
+            </div>
+          </template>
         </div>
 
-        <p class="text-center text-[11px] text-muted-foreground pt-2">Thank you for visiting Alpha Pet Shop.</p>
+        <p v-if="invoice.notes" class="rounded bg-muted/60 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          Catatan: {{ invoice.notes }}
+        </p>
+
+        <p class="text-center text-[11px] text-muted-foreground pt-1">
+          {{ isDeposit ? 'Simpan struk ini sebagai bukti DP untuk pelunasan.' : 'Thank you for visiting Alpha Pet Shop.' }}
+        </p>
+
+        <p
+          v-if="isDeposit || isSettlement"
+          class="text-center text-[10px] text-amber-600 dark:text-amber-400 print:hidden"
+        >
+          Untuk rincian DP & sisa tagihan lengkap, gunakan <strong>Print 58mm</strong> atau <strong>WA Teks</strong>.
+        </p>
 
         <p
           v-if="notice"

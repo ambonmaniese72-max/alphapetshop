@@ -1,5 +1,6 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { supabase } from '@/lib/supabase'
 import { useI18n } from '@/composables/useI18n'
 import ReceiptModal, { type CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
@@ -15,7 +16,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { RefreshCw, Search, Printer, Ban } from 'lucide-vue-next'
+import { RefreshCw, Search, Printer, Ban, ArrowRight } from 'lucide-vue-next'
 
 interface InvoiceRow {
   id: string
@@ -23,15 +24,18 @@ interface InvoiceRow {
   payment_method: string | null
   status: string
   total_amount: number
+  paid_amount: number
+  balance_due: number
   paid_at: string | null
   created_at: string
 }
 
+const router = useRouter()
 const { locale } = useI18n()
 
 const loading = ref(false)
 const voidingId = ref<string | null>(null)
-const statusFilter = ref<'paid' | 'void'>('paid')
+const statusFilter = ref<'paid' | 'partial' | 'void'>('paid')
 const search = ref('')
 const invoices = ref<InvoiceRow[]>([])
 const errorMsg = ref('')
@@ -42,10 +46,11 @@ const text = computed(() =>
   locale.value === 'en'
     ? {
         title: 'Transaction History',
-        subtitle: 'Completed & voided invoices, reprint PDF / PNG & WhatsApp receipts.',
+        subtitle: 'Completed, DP/partial & voided invoices, reprint PDF / PNG & WhatsApp receipts.',
         searchPlaceholder: 'Search invoice ID or customer...',
         refresh: 'Refresh',
         tabPaid: 'Paid',
+        tabPartial: 'DP (Unsettled)',
         tabVoid: 'Voided',
         empty: 'No transactions found.',
         colNo: 'Invoice ID',
@@ -56,18 +61,20 @@ const text = computed(() =>
         colDate: 'Date',
         colAction: 'Actions',
         reprint: 'Receipt',
+        settle: 'Settle',
         voidBtn: 'Void',
         walkIn: 'Walk-in Customer',
-        voidPrompt: 'Enter reason for voiding this invoice (stock will be returned automatically):',
+        voidPrompt: 'Enter reason for voiding this invoice (stock will be returned if already paid):',
         voidDefaultReason: 'Cashier input error',
-        voidSuccess: 'Invoice voided and stock returned.',
+        voidSuccess: 'Invoice voided successfully.',
       }
     : {
         title: 'Riwayat Transaksi',
-        subtitle: 'Daftar invoice lunas & batal, cetak ulang PDF / PNG, dan kirim WhatsApp.',
+        subtitle: 'Daftar invoice lunas, DP belum lunas & batal, cetak ulang struk dan kirim WhatsApp.',
         searchPlaceholder: 'Cari ID invoice atau nama pelanggan...',
         refresh: 'Muat Ulang',
         tabPaid: 'Lunas',
+        tabPartial: 'DP (Belum Lunas)',
         tabVoid: 'Dibatalkan (Void)',
         empty: 'Belum ada transaksi.',
         colNo: 'ID Invoice',
@@ -78,11 +85,12 @@ const text = computed(() =>
         colDate: 'Tanggal',
         colAction: 'Aksi',
         reprint: 'Struk',
+        settle: 'Lunasi',
         voidBtn: 'Void',
         walkIn: 'Pelanggan Umum',
-        voidPrompt: 'Masukkan alasan pembatalan nota (stok akan otomatis dikembalikan):',
+        voidPrompt: 'Masukkan alasan pembatalan nota (stok dikembalikan jika nota sudah lunas):',
         voidDefaultReason: 'Salah input kasir',
-        voidSuccess: 'Invoice dibatalkan dan stok berhasil dikembalikan.',
+        voidSuccess: 'Invoice berhasil dibatalkan.',
       }
 )
 
@@ -121,31 +129,44 @@ const fetchHistory = async () => {
   errorMsg.value = ''
   const { data, error } = await supabase
     .from('invoices')
-    .select('id, customer_name, payment_method, status, total_amount, paid_at, created_at')
-    .in('status', ['paid', 'void'])
+    .select('id, customer_name, payment_method, status, total_amount, paid_amount, balance_due, paid_at, created_at')
+    .in('status', ['paid', 'partial', 'void'])
     .order('created_at', { ascending: false })
     .limit(150)
 
   if (error) {
     errorMsg.value = error.message
   } else {
-    invoices.value = (data ?? []) as InvoiceRow[]
+    invoices.value = ((data ?? []) as any[]).map((r) => ({
+      ...r,
+      paid_amount: Number(r.paid_amount ?? (r.status === 'paid' ? r.total_amount : 0)),
+      balance_due: Number(r.balance_due ?? (r.status === 'partial' ? Math.max(0, Number(r.total_amount ?? 0) - Number(r.paid_amount ?? 0)) : 0)),
+    }))
   }
   loading.value = false
 }
 
-const openReceipt = async (inv: InvoiceRow) => {
-  const { data: items, error } = await supabase
-    .from('invoice_items')
-    .select('*')
-    .eq('invoice_id', inv.id)
+const openInPos = (id: string) => {
+  router.push({ path: '/billing/pos', query: { invoice_id: id } })
+}
 
-  if (error) {
-    errorMsg.value = error.message
+const openReceipt = async (inv: InvoiceRow) => {
+  errorMsg.value = ''
+  const [itemsRes, payRes] = await Promise.all([
+    supabase.from('invoice_items').select('*').eq('invoice_id', inv.id),
+    supabase.from('invoice_payments').select('*').eq('invoice_id', inv.id).order('created_at', { ascending: true }),
+  ])
+
+  if (itemsRes.error) {
+    errorMsg.value = itemsRes.error.message
+    return
+  }
+  if (payRes.error) {
+    errorMsg.value = payRes.error.message
     return
   }
 
-  const mappedItems = (items ?? []).map((it: any) => ({
+  const mappedItems = (itemsRes.data ?? []).map((it: any) => ({
     item_type: it.item_type,
     reference_id: it.reference_id,
     description: it.description,
@@ -155,8 +176,16 @@ const openReceipt = async (inv: InvoiceRow) => {
     subtotal: Number(it.subtotal),
   }))
 
+  const payments = (payRes.data ?? []) as any[]
+  const lastPay = payments.length > 0 ? payments[payments.length - 1] : null
+  const totalPaid = payments.reduce((s, p) => s + Number(p.amount || 0), 0) || inv.paid_amount
+  const lastPayAmount = lastPay ? Number(lastPay.amount || 0) : totalPaid
+  const paidBefore = Math.max(0, totalPaid - lastPayAmount)
+
   const subtotal = mappedItems.reduce((sum, i) => sum + i.subtotal, 0)
   const total = Number(inv.total_amount)
+  const isPartial = inv.status === 'partial'
+  const isSettlement = !isPartial && lastPay?.payment_type === 'settlement'
 
   selectedInvoice.value = {
     id: inv.id,
@@ -165,10 +194,17 @@ const openReceipt = async (inv: InvoiceRow) => {
     subtotal,
     discount_total: Math.max(0, subtotal - total),
     total,
-    payment_method: (inv.payment_method as 'cash' | 'qris' | 'transfer' | 'card') || 'cash',
-    received: total,
-    change: 0,
-    paid_at: inv.paid_at || inv.created_at,
+    payment_method: (lastPay?.payment_method || inv.payment_method || 'cash') as 'cash' | 'qris' | 'transfer' | 'card',
+    received: lastPay ? Number(lastPay.received_amount || lastPayAmount) : total,
+    change: lastPay ? Number(lastPay.change_amount || 0) : 0,
+    paid_at: lastPay?.created_at || inv.paid_at || inv.created_at,
+    payment_mode: isPartial ? 'deposit' : isSettlement ? 'settlement' : 'full',
+    paid_before: paidBefore,
+    payment_amount: lastPayAmount,
+    total_paid: totalPaid,
+    remaining_balance: isPartial ? Math.max(0, total - totalPaid) : 0,
+    cashier_name: lastPay?.created_by || 'kasir',
+    notes: lastPay?.notes || undefined,
   }
 }
 
@@ -229,6 +265,13 @@ onMounted(fetchHistory)
         {{ text.tabPaid }}
       </button>
       <button
+        @click="statusFilter = 'partial'"
+        class="px-3 py-1.5 text-sm font-medium rounded-sm transition-colors"
+        :class="statusFilter === 'partial' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+      >
+        {{ text.tabPartial }} ({{ invoices.filter((i) => i.status === 'partial').length }})
+      </button>
+      <button
         @click="statusFilter = 'void'"
         class="px-3 py-1.5 text-sm font-medium rounded-sm transition-colors"
         :class="statusFilter === 'void' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
@@ -239,7 +282,9 @@ onMounted(fetchHistory)
 
     <Card>
       <CardHeader class="pb-2">
-        <CardTitle class="text-base">{{ statusFilter === 'paid' ? text.tabPaid : text.tabVoid }}</CardTitle>
+        <CardTitle class="text-base">
+          {{ statusFilter === 'paid' ? text.tabPaid : statusFilter === 'partial' ? text.tabPartial : text.tabVoid }}
+        </CardTitle>
       </CardHeader>
       <CardContent>
         <div v-if="errorMsg" class="fixed top-4 right-4 z-50 max-w-sm rounded-lg border border-destructive/40 bg-destructive text-destructive-foreground px-4 py-3 text-sm shadow-lg flex items-start gap-3"><span class="flex-1">{{ errorMsg }}</span><button @click="errorMsg = ''" class="font-bold opacity-80 hover:opacity-100">✕</button></div>
@@ -272,21 +317,34 @@ onMounted(fetchHistory)
                   </Badge>
                 </TableCell>
                 <TableCell>
-                  <Badge :variant="inv.status === 'void' ? 'destructive' : 'outline'" class="uppercase text-[10px]">
-                    {{ inv.status }}
+                  <Badge
+                    :variant="inv.status === 'void' ? 'destructive' : 'outline'"
+                    class="uppercase text-[10px]"
+                    :class="inv.status === 'partial' ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400' : ''"
+                  >
+                    {{ inv.status === 'partial' ? 'DP' : inv.status }}
                   </Badge>
                 </TableCell>
-                <TableCell class="font-semibold" :class="inv.status === 'void' ? 'line-through text-muted-foreground' : ''">
-                  {{ formatRp(inv.total_amount) }}
+                <TableCell>
+                  <div class="font-semibold" :class="inv.status === 'void' ? 'line-through text-muted-foreground' : ''">
+                    {{ formatRp(inv.total_amount) }}
+                  </div>
+                  <div v-if="inv.status === 'partial'" class="text-[11px] text-amber-600 dark:text-amber-400">
+                    DP {{ formatRp(inv.paid_amount) }} · Sisa {{ formatRp(inv.balance_due) }}
+                  </div>
                 </TableCell>
-                <TableCell class="text-sm text-muted-foreground">{{ formatDate(inv.paid_at || inv.created_at) }}</TableCell>
+                <TableCell class="text-sm text-muted-foreground whitespace-nowrap">{{ formatDate(inv.paid_at || inv.created_at) }}</TableCell>
                 <TableCell class="text-right space-x-1.5 whitespace-nowrap">
+                  <Button v-if="inv.status === 'partial'" size="sm" variant="default" class="gap-1" @click="openInPos(inv.id)">
+                    <span>{{ text.settle }}</span>
+                    <ArrowRight class="h-3.5 w-3.5" />
+                  </Button>
                   <Button size="sm" variant="outline" class="gap-1.5" @click="openReceipt(inv)">
                     <Printer class="h-3.5 w-3.5" />
                     <span>{{ text.reprint }}</span>
                   </Button>
                   <Button
-                    v-if="inv.status === 'paid'"
+                    v-if="inv.status === 'paid' || inv.status === 'partial'"
                     size="sm"
                     variant="outline"
                     class="gap-1.5 text-destructive hover:text-destructive"
@@ -307,4 +365,3 @@ onMounted(fetchHistory)
     <ReceiptModal :invoice="selectedInvoice" @close="selectedInvoice = null" />
   </div>
 </template>
-

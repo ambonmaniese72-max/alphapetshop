@@ -1,4 +1,4 @@
-﻿import type { CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
+import type { CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
 
 const PRINT_ROOT_ID = 'alpha-thermal-print-root'
 const PRINT_STYLE_ID = 'alpha-thermal-print-style'
@@ -61,6 +61,7 @@ const ensurePrintStyle = () => {
       }
       #${PRINT_ROOT_ID} .tp-center { text-align: center; }
       #${PRINT_ROOT_ID} .tp-title { font-size: 14px; font-weight: bold; margin-bottom: 2px; }
+      #${PRINT_ROOT_ID} .tp-badge { font-size: 11px; font-weight: bold; margin-top: 3px; }
       #${PRINT_ROOT_ID} .tp-divider { border-top: 1px dashed #000; margin: 5px 0; }
       #${PRINT_ROOT_ID} .tp-row { display: flex; justify-content: space-between; gap: 6px; }
       #${PRINT_ROOT_ID} .tp-meta .tp-row span:first-child { width: 58px; flex-shrink: 0; }
@@ -94,6 +95,17 @@ export function useThermalPrint() {
       minute: '2-digit',
     })
 
+    const isDeposit = invoice.payment_mode === 'deposit' || (invoice.remaining_balance ?? 0) > 0
+    const isSettlement = !isDeposit && invoice.payment_mode === 'settlement'
+    const paidBefore = Math.max(0, Number(invoice.paid_before ?? 0))
+    const payAmount =
+      typeof invoice.payment_amount === 'number'
+        ? invoice.payment_amount
+        : isDeposit
+          ? Math.min(invoice.total, invoice.received)
+          : invoice.total
+    const remaining = Math.max(0, Number(invoice.remaining_balance ?? 0))
+
     const items = invoice.items || []
     const itemsHtml = items
       .map(
@@ -110,13 +122,71 @@ export function useThermalPrint() {
 
     const paymentLabel = escapeHtml((invoice.payment_method || '-').toUpperCase())
     const customerLabel = escapeHtml(invoice.customer_name || 'Walk-in')
-    const cashierLabel = escapeHtml(cashierName)
+    const cashierLabel = escapeHtml(cashierName || invoice.cashier_name || 'kasir')
+
+    const headerBadge = isDeposit
+      ? `<div class="tp-badge">** STRUK DP / DEPOSIT **</div>`
+      : isSettlement
+        ? `<div class="tp-badge">** STRUK PELUNASAN **</div>`
+        : ''
+
+    let paymentBlockHtml = ''
+    if (isDeposit) {
+      paymentBlockHtml = `
+        ${paidBefore > 0 ? `<div class="tp-row"><span>DP Sebelumnya</span><span>${formatIDR(paidBefore)}</span></div>` : ''}
+        <div class="tp-row"><span>DP (${paymentLabel})</span><span>${formatIDR(payAmount)}</span></div>
+        ${
+          invoice.payment_method === 'cash'
+            ? `<div class="tp-row"><span>Diterima</span><span>${formatIDR(invoice.received)}</span></div>
+               <div class="tp-row"><span>Kembalian</span><span>${formatIDR(invoice.change)}</span></div>`
+            : ''
+        }
+        <div class="tp-divider"></div>
+        <div class="tp-row tp-total"><span>SISA TAGIHAN</span><span>${formatIDR(remaining)}</span></div>
+      `
+    } else if (isSettlement) {
+      paymentBlockHtml = `
+        <div class="tp-row"><span>DP Sebelumnya</span><span>${formatIDR(paidBefore)}</span></div>
+        <div class="tp-row"><span>Lunas (${paymentLabel})</span><span>${formatIDR(payAmount)}</span></div>
+        ${
+          invoice.payment_method === 'cash'
+            ? `<div class="tp-row"><span>Diterima</span><span>${formatIDR(invoice.received)}</span></div>
+               <div class="tp-row"><span>Kembalian</span><span>${formatIDR(invoice.change)}</span></div>`
+            : ''
+        }
+      `
+    } else {
+      paymentBlockHtml = `
+        <div class="tp-row">
+          <span>${paymentLabel}</span>
+          <span>${formatIDR(invoice.payment_method === 'cash' ? invoice.received : invoice.total)}</span>
+        </div>
+        ${
+          invoice.payment_method === 'cash'
+            ? `<div class="tp-row"><span>Kembalian</span><span>${formatIDR(invoice.change)}</span></div>`
+            : ''
+        }
+      `
+    }
+
+    const notesHtml = invoice.notes
+      ? `<div class="tp-divider"></div><div style="font-size:10px;word-break:break-word;">Catatan: ${escapeHtml(invoice.notes)}</div>`
+      : ''
+
+    const footerStatusHtml = isDeposit
+      ? `<div>Simpan struk ini untuk</div>
+         <div>pelunasan tagihan</div>
+         <div style="margin-top:4px;">DP ${escapeHtml(paidAt)}</div>`
+      : `<div>Barang yang sudah dibeli tidak</div>
+         <div>dapat dikembalikan</div>
+         <div style="margin-top:4px;">LUNAS ${escapeHtml(paidAt)}</div>`
 
     root.innerHTML = `
       <div class="tp-center">
         <div class="tp-title">ALPHA PETSHOP</div>
         <div>Jl. Raya Dukuh Kupang Barat 21</div>
         <div>WA 0851-7231-5621</div>
+        ${headerBadge}
       </div>
 
       <div class="tp-divider"></div>
@@ -144,28 +214,19 @@ export function useThermalPrint() {
           : ''
       }
       <div class="tp-row tp-total">
-        <span>Total</span>
+        <span>Total Tagihan</span>
         <span>${formatIDR(invoice.total)}</span>
       </div>
 
       <div class="tp-divider"></div>
 
-      <div class="tp-row">
-        <span>${paymentLabel}</span>
-        <span>${formatIDR(invoice.payment_method === 'cash' ? invoice.received : invoice.total)}</span>
-      </div>
-      ${
-        invoice.payment_method === 'cash'
-          ? `<div class="tp-row"><span>Kembalian</span><span>${formatIDR(invoice.change)}</span></div>`
-          : ''
-      }
+      ${paymentBlockHtml}
+      ${notesHtml}
 
       <div class="tp-divider"></div>
 
       <div class="tp-footer">
-        <div>Barang yang sudah dibeli tidak</div>
-        <div>dapat dikembalikan</div>
-        <div style="margin-top:4px;">Terbayar ${escapeHtml(paidAt)}</div>
+        ${footerStatusHtml}
         <div>dicetak: ${cashierLabel}</div>
       </div>
     `
