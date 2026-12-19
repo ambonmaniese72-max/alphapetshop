@@ -32,6 +32,7 @@ const emit = defineEmits<{
 
 const saving = ref(false)
 const loadingSummary = ref(false)
+const movementLoadError = ref('')
 
 // Open form
 const openedBy = ref('Kasir')
@@ -39,7 +40,10 @@ const openingCash = ref<number>(0)
 
 // Close form & summary
 const cashSales = ref(0)
-const nonCashSales = ref(0)
+const qrisSales = ref(0)
+const otherNonCashSales = ref(0)
+const cashInTotal = ref(0)
+const cashOutTotal = ref(0)
 const txCount = ref(0)
 const actualCash = ref<number>(0)
 const notes = ref('')
@@ -47,9 +51,16 @@ const notes = ref('')
 const formatIDR = (val: number) =>
   new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(val || 0)
 
+const nonCashSales = computed(() => qrisSales.value + otherNonCashSales.value)
+
 const expectedCash = computed(() => {
   if (!props.activeShift) return 0
-  return Number(props.activeShift.opening_cash || 0) + cashSales.value
+  return (
+    Number(props.activeShift.opening_cash || 0) +
+    cashSales.value +
+    cashInTotal.value -
+    cashOutTotal.value
+  )
 })
 
 const cashDiff = computed(() => Number(actualCash.value || 0) - expectedCash.value)
@@ -57,25 +68,53 @@ const cashDiff = computed(() => Number(actualCash.value || 0) - expectedCash.val
 const loadShiftSummary = async () => {
   if (!props.activeShift) return
   loadingSummary.value = true
+  movementLoadError.value = ''
   try {
-    const { data, error } = await supabase
-      .from('invoices')
-      .select('total_amount, payment_method')
-      .eq('status', 'paid')
-      .gte('paid_at', props.activeShift.opened_at)
-    if (error) throw error
+    const [invRes, movRes] = await Promise.all([
+      supabase
+        .from('invoices')
+        .select('total_amount, payment_method')
+        .eq('status', 'paid')
+        .gte('paid_at', props.activeShift.opened_at),
+      supabase
+        .from('cashier_cash_movements')
+        .select('movement_type, amount')
+        .eq('shift_id', props.activeShift.id),
+    ])
+
+    if (invRes.error) throw invRes.error
 
     let cSales = 0
-    let ncSales = 0
-    for (const inv of data ?? []) {
+    let qSales = 0
+    let oSales = 0
+    for (const inv of invRes.data ?? []) {
       const amt = Number(inv.total_amount || 0)
-      if (inv.payment_method === 'cash') cSales += amt
-      else ncSales += amt
+      const method = String(inv.payment_method || '').toLowerCase()
+      if (method === 'cash') cSales += amt
+      else if (method === 'qris') qSales += amt
+      else oSales += amt
     }
+
+    let cIn = 0
+    let cOut = 0
+    if (movRes.error) {
+      movementLoadError.value = movRes.error.message || 'Gagal memuat Kas Kasir'
+      emit('error', `Kas Kasir tidak termuat: ${movementLoadError.value}`)
+    } else {
+      for (const mov of movRes.data ?? []) {
+        const amt = Number(mov.amount || 0)
+        if (mov.movement_type === 'cash_in') cIn += amt
+        else if (mov.movement_type === 'cash_out') cOut += amt
+      }
+    }
+
     cashSales.value = cSales
-    nonCashSales.value = ncSales
-    txCount.value = (data ?? []).length
-    actualCash.value = Number(props.activeShift.opening_cash || 0) + cSales
+    qrisSales.value = qSales
+    otherNonCashSales.value = oSales
+    cashInTotal.value = cIn
+    cashOutTotal.value = cOut
+    txCount.value = (invRes.data ?? []).length
+    actualCash.value = Number(props.activeShift.opening_cash || 0) + cSales + cIn - cOut
   } catch (err: any) {
     emit('error', err.message || 'Gagal memuat ringkasan shift')
   } finally {
@@ -88,6 +127,7 @@ watch(
   () => {
     if (!props.open) return
     notes.value = ''
+    movementLoadError.value = ''
     if (props.activeShift) {
       loadShiftSummary()
     } else {
@@ -148,12 +188,12 @@ const handleCloseShift = async () => {
 
 <template>
   <div v-if="open" class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-    <Card class="w-full max-w-md bg-background border-border">
+    <Card class="w-full max-w-md bg-background border-border max-h-[90vh] overflow-y-auto">
       <CardHeader class="flex flex-row items-center justify-between pb-3 border-b border-border">
         <CardTitle class="text-base">
           {{ activeShift ? 'Tutup Shift Kasir' : 'Buka Shift Kasir' }}
         </CardTitle>
-        <button @click="emit('close')"><X class="h-4 w-4" /></button>
+        <button type="button" @click="emit('close')"><X class="h-4 w-4" /></button>
       </CardHeader>
 
       <CardContent class="pt-4">
@@ -179,6 +219,13 @@ const handleCloseShift = async () => {
             Menghitung rekap shift...
           </div>
           <template v-else>
+            <div
+              v-if="movementLoadError"
+              class="rounded-md border border-destructive/40 bg-destructive/10 text-destructive px-3 py-2 text-[11px]"
+            >
+              Gagal memuat Kas Kasir ({{ movementLoadError }}). Periksa kembali sebelum menutup shift.
+            </div>
+
             <div class="rounded-md bg-muted/60 p-3 space-y-1.5 text-xs">
               <div class="flex justify-between">
                 <span class="text-muted-foreground">Kasir</span>
@@ -201,8 +248,20 @@ const handleCloseShift = async () => {
                 <span>{{ formatIDR(cashSales) }}</span>
               </div>
               <div class="flex justify-between">
-                <span class="text-muted-foreground">Non-Tunai (QRIS / Transfer / Card)</span>
+                <span class="text-muted-foreground">Kas Masuk (Operasional)</span>
+                <span class="text-emerald-600 dark:text-emerald-400">+{{ formatIDR(cashInTotal) }}</span>
+              </div>
+              <div class="flex justify-between">
+                <span class="text-muted-foreground">Kas Keluar (Operasional)</span>
+                <span class="text-destructive">-{{ formatIDR(cashOutTotal) }}</span>
+              </div>
+              <div class="flex justify-between">
+                <span class="text-muted-foreground">Non-Tunai (Total)</span>
                 <span>{{ formatIDR(nonCashSales) }}</span>
+              </div>
+              <div v-if="nonCashSales > 0" class="flex justify-between text-[11px] text-muted-foreground pl-2">
+                <span>QRIS: {{ formatIDR(qrisSales) }}</span>
+                <span>Transfer/Card: {{ formatIDR(otherNonCashSales) }}</span>
               </div>
               <div class="border-t border-border pt-1.5 flex justify-between text-sm font-bold">
                 <span>Uang Tunai Seharusnya</span>
@@ -213,14 +272,17 @@ const handleCloseShift = async () => {
             <div class="space-y-1">
               <label class="text-xs font-medium">Uang Fisik di Laci (Rp)</label>
               <Input v-model.number="actualCash" type="number" step="1000" min="0" required />
-              <p class="text-[11px] font-medium" :class="cashDiff === 0 ? 'text-primary' : cashDiff < 0 ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'">
+              <p
+                class="text-[11px] font-medium"
+                :class="cashDiff === 0 ? 'text-primary' : cashDiff < 0 ? 'text-destructive' : 'text-amber-600 dark:text-amber-400'"
+              >
                 Selisih: {{ cashDiff === 0 ? 'PAS (Rp 0)' : (cashDiff > 0 ? `+${formatIDR(cashDiff)}` : formatIDR(cashDiff)) }}
               </p>
             </div>
 
             <div class="space-y-1">
               <label class="text-xs font-medium">Catatan Penutupan (opsional)</label>
-              <Input v-model="notes" placeholder="Contoh: Kurang Rp 2.000 untuk beli galon" />
+              <Input v-model="notes" placeholder="Contoh: Setor tunai Rp 500.000 ke owner" />
             </div>
 
             <div class="flex justify-end gap-2 pt-2">
