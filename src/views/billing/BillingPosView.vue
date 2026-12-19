@@ -112,6 +112,7 @@ const quickOwnerForm = ref({
 const quickPetForm = ref({
   name: '',
   species: 'Cat',
+  gender: 'Male',
 })
 
 const showSuccess = (msg: string) => {
@@ -347,7 +348,7 @@ const openQuickAddOwner = (prefillFromSearch = false) => {
     notes: '',
   }
   quickAddPet.value = false
-  quickPetForm.value = { name: '', species: 'Cat' }
+  quickPetForm.value = { name: '', species: 'Cat', gender: 'Male' }
   showCustomerModal.value = false
   showQuickOwnerModal.value = true
 }
@@ -388,7 +389,7 @@ const saveQuickOwner = async () => {
           name: quickPetForm.value.name.trim(),
           species: quickPetForm.value.species,
           breed: null,
-          gender: null,
+          gender: quickPetForm.value.gender || 'Male',
           age: null,
         })
         .select('id, owner_id, name, species')
@@ -905,7 +906,7 @@ onMounted(fetchAll)
                 </div>
                 <p class="text-xs text-muted-foreground">
                   {{ owner.phone_wa || 'Belum ada WA' }}
-                  <span v-if="owner.address"> · {{ owner.address }}</span>
+                  <span v-if="owner.address"> Â· {{ owner.address }}</span>
                 </p>
                 <p v-if="getOwnerPets(owner.id).length > 0" class="text-[11px] text-muted-foreground flex items-center gap-1">
                   <PawPrint class="h-3 w-3 shrink-0" />
@@ -997,15 +998,21 @@ onMounted(fetchAll)
                 <PawPrint class="h-3.5 w-3.5 text-muted-foreground" />
                 <span>Sekalian tambah data hewan (opsional)</span>
               </label>
-              <div v-if="quickAddPet" class="grid grid-cols-3 gap-2">
-                <Input v-model="quickPetForm.name" placeholder="Nama hewan (Mochi)" class="col-span-2 h-8 text-xs" />
-                <select v-model="quickPetForm.species" class="h-8 rounded-md border border-input bg-background px-2 text-xs">
-                  <option value="Cat">Cat</option>
-                  <option value="Dog">Dog</option>
-                  <option value="Rabbit">Rabbit</option>
-                  <option value="Bird">Bird</option>
-                  <option value="Other">Other</option>
-                </select>
+              <div v-if="quickAddPet" class="space-y-2">
+                <Input v-model="quickPetForm.name" placeholder="Nama hewan (Mochi)" class="h-8 text-xs" />
+                <div class="grid grid-cols-2 gap-2">
+                  <select v-model="quickPetForm.species" class="h-8 rounded-md border border-input bg-background px-2 text-xs">
+                    <option value="Cat">Kucing (Cat)</option>
+                    <option value="Dog">Anjing (Dog)</option>
+                    <option value="Rabbit">Kelinci (Rabbit)</option>
+                    <option value="Bird">Burung (Bird)</option>
+                    <option value="Other">Lainnya (Other)</option>
+                  </select>
+                  <select v-model="quickPetForm.gender" class="h-8 rounded-md border border-input bg-background px-2 text-xs">
+                    <option value="Male">Jantan</option>
+                    <option value="Female">Betina</option>
+                  </select>
+                </div>
               </div>
             </div>
 
