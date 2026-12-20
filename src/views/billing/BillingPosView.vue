@@ -66,6 +66,8 @@ interface PosCartItem extends CartItem {
   staff_id?: string | null
   commission_rate?: number
   commission_amount?: number
+  commission_mode?: 'percent' | 'nominal'
+  show_commission?: boolean
 }
 
 const PAGE_SIZE = 24
@@ -153,8 +155,9 @@ const normalizePhone = (val: string | null | undefined) =>
   (val || '').replace(/\D/g, '').replace(/^62/, '0')
 
 const groomers = computed(() => {
-  const onlyGroomers = employees.value.filter((e) => e.role === 'groomer')
-  return onlyGroomers.length > 0 ? onlyGroomers : employees.value
+  const active = employees.value.filter((e) => (e as any).is_active !== false)
+  const onlyGroomers = active.filter((e) => (e.role || '').toLowerCase().includes('groom'))
+  return onlyGroomers.length > 0 ? onlyGroomers : active
 })
 
 const selectedOwner = computed(() =>
@@ -302,13 +305,56 @@ const activeTotalCount = computed(() => {
 
 const hasMore = computed(() => visibleCount.value < activeTotalCount.value)
 
+const activeStaff = computed(() =>
+  employees.value.filter((e) => (e as any).is_active !== false)
+)
+
+const clampNumber = (val: number, min: number, max?: number) => {
+  const safe = Number.isFinite(val) ? val : 0
+  if (max !== undefined) return Math.min(max, Math.max(min, safe))
+  return Math.max(min, safe)
+}
+
 const recalcCommission = (item: PosCartItem) => {
-  if (item.is_grooming && item.staff_id) {
-    item.commission_rate = 5
-    item.commission_amount = Math.round(item.subtotal * 0.05)
-  } else {
-    item.commission_rate = 0
+  if (item.is_grooming && item.commission_mode === undefined) {
+    item.commission_mode = 'percent'
+    if (!item.commission_rate) item.commission_rate = 5
+  }
+  if (!item.staff_id) {
     item.commission_amount = 0
+    return
+  }
+  if (item.commission_mode === 'nominal') {
+    const amt = Math.round(clampNumber(Number(item.commission_amount || 0), 0))
+    item.commission_amount = amt
+    item.commission_rate = item.subtotal > 0 ? Math.round((amt / item.subtotal) * 10000) / 100 : 0
+    return
+  }
+  item.commission_mode = 'percent'
+  const rate = Math.round(clampNumber(Number(item.commission_rate || 0), 0, 100) * 100) / 100
+  item.commission_rate = rate
+  item.commission_amount = Math.round(item.subtotal * (rate / 100))
+}
+
+const onCommissionRateChange = (item: PosCartItem) => {
+  item.commission_mode = 'percent'
+  const raw = Number(item.commission_rate)
+  const rate = Number.isFinite(raw) ? clampNumber(raw, 0, 100) : 0
+  item.commission_amount = item.staff_id ? Math.round(item.subtotal * (rate / 100)) : 0
+}
+
+const onCommissionAmountChange = (item: PosCartItem) => {
+  item.commission_mode = 'nominal'
+  const raw = Number(item.commission_amount)
+  const amt = Number.isFinite(raw) ? Math.round(clampNumber(raw, 0)) : 0
+  item.commission_rate = item.subtotal > 0 ? Math.round((amt / item.subtotal) * 10000) / 100 : 0
+}
+
+const enableItemCommission = (item: PosCartItem) => {
+  item.show_commission = true
+  if (item.commission_mode === undefined) {
+    item.commission_mode = 'percent'
+    item.commission_rate = 0
   }
 }
 
@@ -548,19 +594,33 @@ const loadDraftInvoice = async (inv: PendingInvoice) => {
     depositAmount.value = 0
     depositNotes.value = ''
     amountReceived.value = 0
-    cart.value = (items ?? []).map((it: any) => ({
-      item_type: it.item_type,
-      reference_id: it.reference_id,
-      description: it.description,
-      unit: it.item_type === 'service' ? 'service' : it.item_type === 'medicine' ? 'ml' : 'pcs',
-      qty: Number(it.qty),
-      unit_price: Number(it.unit_price),
-      subtotal: Number(it.subtotal),
-      is_grooming: Boolean(it.staff_id),
-      staff_id: it.staff_id ?? null,
-      commission_rate: Number(it.commission_rate || 0),
-      commission_amount: Number(it.commission_amount || 0),
-    }))
+    cart.value = (items ?? []).map((it: any) => {
+      const matchedSvc = it.item_type === 'service'
+        ? services.value.find((s) => s.id === it.reference_id)
+        : undefined
+      const isGrooming = Boolean(it.staff_id) || (matchedSvc?.category || '').toLowerCase() === 'grooming'
+      const qtyVal = Number(it.qty)
+      const priceVal = Number(it.unit_price)
+      const subVal = Number(it.subtotal ?? qtyVal * priceVal)
+      const staffId = it.staff_id ?? null
+      const loadedRate = Number(it.commission_rate || 0)
+      const loadedAmt = Number(it.commission_amount || 0)
+      return {
+        item_type: it.item_type,
+        reference_id: it.reference_id,
+        description: it.description,
+        unit: it.item_type === 'service' ? 'service' : it.item_type === 'medicine' ? 'ml' : 'pcs',
+        qty: qtyVal,
+        unit_price: priceVal,
+        subtotal: subVal,
+        is_grooming: isGrooming,
+        show_commission: isGrooming || Boolean(staffId) || loadedAmt > 0 || loadedRate > 0,
+        commission_mode: staffId && loadedRate === 0 && loadedAmt > 0 ? 'nominal' : 'percent',
+        staff_id: staffId,
+        commission_rate: staffId ? loadedRate : (isGrooming ? 5 : 0),
+        commission_amount: staffId ? loadedAmt : 0,
+      }
+    })
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal memuat tagihan'
   }
@@ -589,6 +649,14 @@ const cashChange = computed(() =>
   paymentMethod.value === 'cash' ? Math.max(0, amountReceived.value - effectivePaymentAmount.value) : 0
 )
 
+const missingGroomerItems = computed(() =>
+  cart.value.filter((item) => item.is_grooming && !item.staff_id)
+)
+
+const totalCommission = computed(() =>
+  cart.value.reduce((sum, item) => sum + (item.staff_id ? Number(item.commission_amount || 0) : 0), 0)
+)
+
 const primaryActionLabel = computed(() => {
   if (saving.value) return 'Memproses...'
   if (paymentMode.value === 'deposit') return activeDraftPaidAmount.value > 0 ? 'Simpan DP Tambahan' : 'Simpan DP'
@@ -611,17 +679,33 @@ const saveInvoice = async (action: 'draft' | 'pay') => {
   const resolvedName = customerName.value.trim() || selectedOwner.value?.name || 'Walk-in Customer'
   const prevPaid = activeDraftPaidAmount.value
   const currentDraftId = activeDraftId.value
-  const itemsPayload = cart.value.map((item) => ({
-    item_type: item.item_type,
-    reference_id: item.reference_id,
-    description: item.description,
-    qty: item.qty,
-    unit_price: item.unit_price,
-    subtotal: item.subtotal,
-    staff_id: item.staff_id || null,
-    commission_rate: item.commission_rate || 0,
-    commission_amount: item.commission_amount || 0,
-  }))
+  const itemsPayload = cart.value.map((item) => {
+    const hasStaff = Boolean(item.staff_id)
+    let commRate = 0
+    let commAmount = 0
+    if (hasStaff) {
+      if (item.commission_mode === 'nominal') {
+        commAmount = Math.round(clampNumber(Number(item.commission_amount || 0), 0))
+        commRate = item.subtotal > 0 ? Math.round((commAmount / item.subtotal) * 10000) / 100 : 0
+      } else {
+        commRate = Math.round(clampNumber(Number(item.commission_rate || 0), 0, 100) * 100) / 100
+        commAmount = Math.round(item.subtotal * (commRate / 100))
+      }
+    }
+    item.commission_rate = hasStaff ? commRate : (item.commission_rate ?? 0)
+    item.commission_amount = commAmount
+    return {
+      item_type: item.item_type,
+      reference_id: item.reference_id,
+      description: item.description,
+      qty: item.qty,
+      unit_price: item.unit_price,
+      subtotal: item.subtotal,
+      staff_id: hasStaff ? item.staff_id : null,
+      commission_rate: commRate,
+      commission_amount: commAmount,
+    }
+  })
 
   if (action === 'draft') {
     if (activeDraftStatus.value === 'partial') {
@@ -666,6 +750,12 @@ const saveInvoice = async (action: 'draft' | 'pay') => {
   // Validation for pay / deposit / settlement
   if (isOverpaid.value) {
     errorMsg.value = `Total tagihan (${formatIDR(cartTotal.value)}) tidak boleh lebih kecil dari DP yang sudah dibayar (${formatIDR(prevPaid)}).`
+    return
+  }
+
+  if (paymentMode.value === 'full' && groomers.value.length > 0 && missingGroomerItems.value.length > 0) {
+    const names = missingGroomerItems.value.map((i) => i.description).join(', ')
+    errorMsg.value = `Pilih groomer dulu untuk item grooming: ${names}.`
     return
   }
 
@@ -923,7 +1013,7 @@ onMounted(fetchAll)
           <div v-else class="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <button
               v-for="item in pagedServices" :key="item.id"
-              @click="addToCart({ item_type: 'service', reference_id: item.id, description: item.name, unit: 'service', unit_price: item.price, is_grooming: item.category === 'grooming' }, 1)"
+              @click="addToCart({ item_type: 'service', reference_id: item.id, description: item.name, unit: 'service', unit_price: item.price, is_grooming: (item.category || '').toLowerCase() === 'grooming' }, 1)"
               class="text-left rounded-lg border border-border bg-card p-3 hover:border-primary/60 hover:bg-muted/50 transition-colors space-y-1.5"
             >
               <div class="h-7 w-7 rounded-md bg-accent text-accent-foreground flex items-center justify-center">
@@ -1047,18 +1137,78 @@ onMounted(fetchAll)
                 </div>
                 <span class="text-xs font-semibold">{{ formatIDR(item.subtotal) }}</span>
               </div>
-              <div v-if="item.is_grooming" class="flex items-center justify-between gap-2 pt-0.5">
-                <select
-                  v-model="item.staff_id"
-                  @change="recalcCommission(item)"
-                  class="h-7 flex-1 rounded-md border border-input bg-background px-2 text-[11px]"
+              <div v-if="item.is_grooming || item.show_commission" class="space-y-1.5 pt-1">
+                <div class="flex items-center gap-1.5">
+                  <select
+                    v-model="item.staff_id"
+                    @change="recalcCommission(item)"
+                    class="h-7 flex-1 min-w-0 rounded-md border px-2 text-[11px]"
+                    :class="item.is_grooming && !item.staff_id ? 'border-amber-500 bg-amber-500/10' : 'border-input bg-background'"
+                  >
+                    <option :value="null">{{ item.is_grooming ? '-- Wajib Pilih Groomer --' : '-- Pilih Staf Komisi --' }}</option>
+                    <option
+                      v-for="g in (item.is_grooming ? groomers : activeStaff)"
+                      :key="g.id"
+                      :value="g.id"
+                    >{{ g.name }}</option>
+                  </select>
+                  <button
+                    v-if="!item.is_grooming"
+                    type="button"
+                    class="text-[10px] text-muted-foreground hover:text-destructive px-1"
+                    @click="item.show_commission = false; item.staff_id = null; item.commission_rate = 0; item.commission_amount = 0"
+                    title="Hapus komisi item"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <div class="flex items-center rounded-md border border-input bg-background overflow-hidden w-24 shrink-0">
+                    <input
+                      v-model.number="item.commission_rate"
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.5"
+                      placeholder="0"
+                      @input="onCommissionRateChange(item)"
+                      @blur="recalcCommission(item)"
+                      class="h-7 w-full bg-transparent px-2 text-[11px] text-right outline-none"
+                      aria-label="Persentase komisi"
+                    />
+                    <span class="pr-2 pl-0.5 text-[10px] text-muted-foreground">%</span>
+                  </div>
+                  <span class="text-[10px] text-muted-foreground">atau</span>
+                  <div class="flex items-center rounded-md border border-input bg-background overflow-hidden flex-1 min-w-0">
+                    <span class="pl-2 pr-0.5 text-[10px] text-muted-foreground">Rp</span>
+                    <input
+                      v-model.number="item.commission_amount"
+                      type="number"
+                      min="0"
+                      step="500"
+                      placeholder="0"
+                      @input="onCommissionAmountChange(item)"
+                      @blur="recalcCommission(item)"
+                      class="h-7 w-full bg-transparent px-1.5 text-[11px] text-right outline-none"
+                      aria-label="Nominal komisi Rupiah"
+                    />
+                  </div>
+                </div>
+                <p v-if="item.staff_id && (item.commission_amount || 0) > 0" class="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                  Komisi: +{{ formatIDR(item.commission_amount || 0) }} ({{ item.commission_rate || 0 }}%)
+                </p>
+                <p v-else-if="item.is_grooming && !item.staff_id" class="text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                  Pilih groomer dulu (persen / nominal komisi bisa diubah bebas).
+                </p>
+              </div>
+              <div v-else class="pt-0.5">
+                <button
+                  type="button"
+                  class="text-[10px] text-muted-foreground hover:text-primary hover:underline"
+                  @click="enableItemCommission(item)"
                 >
-                  <option :value="null">-- Pilih Groomer (Komisi 5%) --</option>
-                  <option v-for="g in groomers" :key="g.id" :value="g.id">{{ g.name }}</option>
-                </select>
-                <span v-if="item.commission_amount" class="text-[10px] font-medium text-primary whitespace-nowrap">
-                  +{{ formatIDR(item.commission_amount) }}
-                </span>
+                  + Atur komisi staf
+                </button>
               </div>
             </div>
           </div>
@@ -1088,6 +1238,10 @@ onMounted(fetchAll)
               <div v-if="activeDraftPaidAmount > 0" class="flex justify-between text-base font-bold text-primary">
                 <span>Sisa Tagihan</span>
                 <span>{{ formatIDR(remainingDue) }}</span>
+              </div>
+              <div v-if="totalCommission > 0" class="flex justify-between text-emerald-600 dark:text-emerald-400 font-medium">
+                <span>Total Komisi Staf (internal)</span>
+                <span>{{ formatIDR(totalCommission) }}</span>
               </div>
               <p v-if="isOverpaid" class="text-[11px] text-destructive font-medium">
                 Total tagihan lebih kecil dari DP yang sudah masuk. Sesuaikan item/diskon.
