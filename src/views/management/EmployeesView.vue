@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { supabase } from '@/lib/supabase'
+import CommissionRecapTab from '@/components/employees/CommissionRecapTab.vue'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,7 +11,7 @@ import {
 } from '@/components/ui/table'
 import {
   Plus, RefreshCw, LogIn, LogOut, Trash2, Download,
-  Pencil, Check, X, ChevronDown, ChevronUp,
+  Pencil, Check, X,
 } from 'lucide-vue-next'
 
 interface Employee {
@@ -31,26 +32,6 @@ interface Attendance {
   notes: string | null
 }
 
-interface CommissionDetail {
-  key: string
-  invoice_id: string
-  paid_at: string | null
-  customer_name: string
-  description: string
-  subtotal: number
-  commission_rate: number
-  commission_amount: number
-}
-
-interface CommissionRow {
-  staff_id: string
-  staff_name: string
-  staff_role: string
-  tx_count: number
-  total_sales: number
-  total_commission: number
-  details: CommissionDetail[]
-}
 
 const ROLE_PRESETS = [
   { value: 'groomer', label: 'Groomer' },
@@ -108,8 +89,7 @@ const errorMsg = ref('')
 
 const employees = ref<Employee[]>([])
 const attendances = ref<Attendance[]>([])
-const commissions = ref<CommissionRow[]>([])
-const expandedStaffId = ref<string | null>(null)
+const commissionTabRef = ref<{ refresh: () => Promise<void> } | null>(null)
 
 const selectedDate = ref(getWibToday())
 const commMonth = ref(getWibToday().slice(0, 7)) // YYYY-MM
@@ -174,62 +154,6 @@ const fetchAttendances = async () => {
   attendances.value = (data ?? []) as Attendance[]
 }
 
-const fetchCommissions = async () => {
-  const { startIso, endIso } = getMonthRangeWib(commMonth.value)
-
-  const { data, error } = await supabase
-    .from('invoice_items')
-    .select('invoice_id, staff_id, description, subtotal, commission_rate, commission_amount, invoices!inner(status, paid_at, customer_name)')
-    .not('staff_id', 'is', null)
-    .eq('invoices.status', 'paid')
-    .gte('invoices.paid_at', startIso)
-    .lt('invoices.paid_at', endIso)
-
-  if (error) throw error
-
-  const map = new Map<string, CommissionRow>()
-  ;(data ?? []).forEach((row: any, idx: number) => {
-    const sid = row.staff_id as string
-    const emp = employees.value.find((e) => e.id === sid)
-    const inv = Array.isArray(row.invoices) ? row.invoices[0] : row.invoices
-    const subtotal = Number(row.subtotal || 0)
-    const commRate = Number(row.commission_rate || 0)
-    const commAmt = Number(row.commission_amount || 0)
-
-    if (!map.has(sid)) {
-      map.set(sid, {
-        staff_id: sid,
-        staff_name: emp?.name || 'Karyawan',
-        staff_role: emp?.role || '',
-        tx_count: 0,
-        total_sales: 0,
-        total_commission: 0,
-        details: [],
-      })
-    }
-
-    const item = map.get(sid)!
-    item.tx_count += 1
-    item.total_sales += subtotal
-    item.total_commission += commAmt
-    item.details.push({
-      key: `${row.invoice_id || 'inv'}-${idx}`,
-      invoice_id: row.invoice_id || '',
-      paid_at: inv?.paid_at || null,
-      customer_name: inv?.customer_name || 'Walk-in Customer',
-      description: row.description || '-',
-      subtotal,
-      commission_rate: commRate,
-      commission_amount: commAmt,
-    })
-  })
-
-  for (const row of map.values()) {
-    row.details.sort((a, b) => (b.paid_at || '').localeCompare(a.paid_at || ''))
-  }
-
-  commissions.value = Array.from(map.values()).sort((a, b) => b.total_commission - a.total_commission)
-}
 
 const loadAll = async () => {
   loading.value = true
@@ -237,7 +161,7 @@ const loadAll = async () => {
   try {
     await fetchEmployees()
     await fetchAttendances()
-    await fetchCommissions()
+    await commissionTabRef.value?.refresh()
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal memuat data'
   } finally {
@@ -248,13 +172,7 @@ const loadAll = async () => {
 const activeEmployees = computed(() => employees.value.filter((e) => e.is_active))
 const getAtt = (empId: string) => attendances.value.find((a) => a.employee_id === empId)
 
-const totalCommissionTx = computed(() => commissions.value.reduce((s, c) => s + c.tx_count, 0))
-const totalCommissionSales = computed(() => commissions.value.reduce((s, c) => s + c.total_sales, 0))
-const totalCommissionAmount = computed(() => commissions.value.reduce((s, c) => s + c.total_commission, 0))
 
-const toggleExpand = (sid: string) => {
-  expandedStaffId.value = expandedStaffId.value === sid ? null : sid
-}
 
 const formatRoleSaveError = (err: any) => {
   const msg = String(err?.message || '')
@@ -408,28 +326,6 @@ const exportAttendanceCsv = () => {
   downloadCsv(rows, `absensi-${selectedDate.value}.csv`)
 }
 
-const exportCommissionCsv = () => {
-  const rows: (string | number)[][] = [
-    ['Bulan', 'Nama Groomer', 'Role', 'Tanggal Lunas (WIB)', 'Invoice', 'Pelanggan', 'Jasa', 'Subtotal', 'Rate (%)', 'Komisi (Rp)'],
-  ]
-  for (const c of commissions.value) {
-    for (const d of c.details) {
-      rows.push([
-        commMonth.value,
-        c.staff_name,
-        formatRole(c.staff_role),
-        formatDateTimeWib(d.paid_at),
-        d.invoice_id ? `INV-${d.invoice_id.slice(0, 8).toUpperCase()}` : '-',
-        d.customer_name,
-        d.description,
-        d.subtotal,
-        d.commission_rate,
-        d.commission_amount,
-      ])
-    }
-  }
-  downloadCsv(rows, `rekap-komisi-${commMonth.value}.csv`)
-}
 
 onMounted(loadAll)
 </script>
@@ -472,7 +368,7 @@ onMounted(loadAll)
         Data Karyawan ({{ employees.length }})
       </button>
       <button
-        @click="activeTab = 'commission'; fetchCommissions()"
+        @click="activeTab = 'commission'; commissionTabRef?.refresh()"
         class="px-3 py-1.5 text-sm font-medium rounded-sm transition-colors whitespace-nowrap"
         :class="activeTab === 'commission' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
       >
@@ -674,115 +570,18 @@ onMounted(loadAll)
       </Card>
     </div>
 
-    <!-- TAB: REKAP KOMISI 5% -->
+    <!-- TAB: REKAP KOMISI -->
     <div v-else class="space-y-4">
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <Card>
-          <CardContent class="pt-4">
-            <p class="text-xs text-muted-foreground">Total Jasa Grooming Lunas</p>
-            <p class="text-xl font-semibold mt-0.5">{{ totalCommissionTx }} item</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent class="pt-4">
-            <p class="text-xs text-muted-foreground">Total Omzet Jasa</p>
-            <p class="text-xl font-semibold mt-0.5">{{ formatRp(totalCommissionSales) }}</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardContent class="pt-4">
-            <p class="text-xs text-muted-foreground">Total Komisi Staf</p>
-            <p class="text-xl font-semibold mt-0.5 text-emerald-600 dark:text-emerald-400">{{ formatRp(totalCommissionAmount) }}</p>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Card>
-        <CardHeader class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-2">
-          <CardTitle class="text-base">Rekap Komisi</CardTitle>
-          <div class="flex items-center gap-2">
-            <Input v-model="commMonth" type="month" class="w-40 h-8 text-xs" @change="fetchCommissions" />
-            <Button
-              variant="outline"
-              size="sm"
-              class="gap-1.5 h-8 text-xs"
-              :disabled="commissions.length === 0"
-              @click="exportCommissionCsv"
-            >
-              <Download class="h-3.5 w-3.5" /> CSV
-            </Button>
-          </div>
-        </CardHeader>
-        <CardContent class="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead class="w-8"></TableHead>
-                <TableHead>Nama Groomer</TableHead>
-                <TableHead class="text-right">Jumlah Jasa</TableHead>
-                <TableHead class="text-right">Total Omzet Jasa</TableHead>
-                <TableHead class="text-right">Total Komisi (5%)</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <template v-for="c in commissions" :key="c.staff_id">
-                <TableRow class="cursor-pointer hover:bg-muted/40" @click="toggleExpand(c.staff_id)">
-                  <TableCell class="pr-0">
-                    <ChevronUp v-if="expandedStaffId === c.staff_id" class="h-4 w-4 text-muted-foreground" />
-                    <ChevronDown v-else class="h-4 w-4 text-muted-foreground" />
-                  </TableCell>
-                  <TableCell class="font-medium">
-                    {{ c.staff_name }}
-                    <span v-if="c.staff_role" class="ml-1.5 text-[11px] font-normal text-muted-foreground">({{ formatRole(c.staff_role) }})</span>
-                  </TableCell>
-                  <TableCell class="text-right">{{ c.tx_count }}</TableCell>
-                  <TableCell class="text-right">{{ formatRp(c.total_sales) }}</TableCell>
-                  <TableCell class="text-right font-semibold text-emerald-600 dark:text-emerald-400">{{ formatRp(c.total_commission) }}</TableCell>
-                </TableRow>
-                <TableRow v-if="expandedStaffId === c.staff_id" class="bg-muted/20">
-                  <TableCell colspan="5" class="p-3">
-                    <div class="overflow-x-auto rounded-md border border-border bg-background">
-                      <table class="w-full text-xs">
-                        <thead class="bg-muted/40 text-muted-foreground">
-                          <tr>
-                            <th class="text-left px-3 py-2 font-medium">Tanggal Lunas (WIB)</th>
-                            <th class="text-left px-3 py-2 font-medium">Invoice</th>
-                            <th class="text-left px-3 py-2 font-medium">Pelanggan</th>
-                            <th class="text-left px-3 py-2 font-medium">Jasa</th>
-                            <th class="text-right px-3 py-2 font-medium">Subtotal</th>
-                            <th class="text-right px-3 py-2 font-medium">Rate</th>
-                            <th class="text-right px-3 py-2 font-medium">Komisi</th>
-                          </tr>
-                        </thead>
-                        <tbody class="divide-y divide-border">
-                          <tr v-for="d in c.details" :key="d.key">
-                            <td class="px-3 py-1.5 whitespace-nowrap">{{ formatDateTimeWib(d.paid_at) }}</td>
-                            <td class="px-3 py-1.5 font-mono whitespace-nowrap">
-                              {{ d.invoice_id ? `INV-${d.invoice_id.slice(0, 8).toUpperCase()}` : '-' }}
-                            </td>
-                            <td class="px-3 py-1.5">{{ d.customer_name }}</td>
-                            <td class="px-3 py-1.5">{{ d.description }}</td>
-                            <td class="px-3 py-1.5 text-right whitespace-nowrap">{{ formatRp(d.subtotal) }}</td>
-                            <td class="px-3 py-1.5 text-right whitespace-nowrap">{{ d.commission_rate }}%</td>
-                            <td class="px-3 py-1.5 text-right font-medium whitespace-nowrap text-emerald-600 dark:text-emerald-400">
-                              {{ formatRp(d.commission_amount) }}
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              </template>
-              <TableRow v-if="commissions.length === 0">
-                <TableCell colspan="5" class="text-center py-8 text-sm text-muted-foreground">
-                  Belum ada transaksi grooming lunas dengan komisi pada bulan ini (WIB).
-                </TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+      <CommissionRecapTab
+        ref="commissionTabRef"
+        v-model:month="commMonth"
+        :employees="employees"
+        :format-money="formatRp"
+        :format-role="formatRole"
+        :format-date-time="formatDateTimeWib"
+        :get-month-range="getMonthRangeWib"
+        :download-csv="downloadCsv"
+      />
     </div>
   </div>
 </template>
