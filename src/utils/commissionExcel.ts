@@ -68,13 +68,11 @@ const parseFlexibleDate = (
     return serialToIsoDate(numericOnly, is1904)
   }
 
-  // ISO yyyy-mm-dd
   const iso = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
   if (iso) {
     return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`
   }
 
-  // Indonesian short date e.g. "12 DES", "26 NOV 2026"
   const indo = text.match(/^(\d{1,2})\s+([A-Za-z]+)(?:\s+(\d{4}))?$/)
   if (indo) {
     const dayNum = Number(indo[1])
@@ -89,7 +87,6 @@ const parseFlexibleDate = (
     }
   }
 
-  // dd/mm/yyyy
   const slash = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/)
   if (slash) {
     return `${slash[3]}-${slash[2].padStart(2, '0')}-${slash[1].padStart(2, '0')}`
@@ -128,7 +125,8 @@ const parseFlexibleNumber = (raw: unknown): number | null => {
 }
 
 const parseCategory = (raw: unknown, fallback: CommissionCategory): CommissionCategory => {
-  const s = String(raw || '').toLowerCase()
+  const s = String(raw || '').trim().toLowerCase()
+  if (!s) return fallback
   if (s.includes('groom')) return 'grooming'
   if (s.includes('dokt') || s.includes('klinik') || s.includes('clinic') || s.includes('drh')) {
     return 'dokter'
@@ -136,7 +134,7 @@ const parseCategory = (raw: unknown, fallback: CommissionCategory): CommissionCa
   if (s.includes('ongkir') || s.includes('transport') || s.includes('kurir')) return 'ongkir'
   if (s.includes('hotel')) return 'hotel'
   if (s.includes('migra') || s.includes('majoo')) return 'migrasi'
-  return fallback
+  return slugify(s)
 }
 
 const getCell = (ws: XLSX.WorkSheet, r: number, c: number): XLSX.CellObject | undefined => {
@@ -186,7 +184,6 @@ export async function parseCommissionFile(
   const baseFile = file.name.replace(/\.[^.]+$/, '')
   const sourceTag = `excel:${slugify(baseFile)}`
 
-  // Deteksi apakah format horizontal multi-blok (seperti LIY.xlsx: TGL | HARGA | DISKON | HASIL)
   const blocks: {
     title: string
     headerRow: number
@@ -299,7 +296,9 @@ export async function parseCommissionFile(
         }
 
         if (expected !== null && Math.abs(hasilVal - expected) > 1 && anomalies.length === 0) {
-          anomalies.push(`Hasil Rp ${hasilVal.toLocaleString('id-ID')} ≠ Harga×Diskon Rp ${expected.toLocaleString('id-ID')}`)
+          anomalies.push(
+            `Hasil Rp ${hasilVal.toLocaleString('id-ID')} ≠ Harga×Diskon Rp ${expected.toLocaleString('id-ID')}`
+          )
         }
 
         if (pfHint === 'pf' && isAlphaBranch) {
@@ -348,7 +347,6 @@ export async function parseCommissionFile(
     }
   }
 
-  // Fallback: format tabel standar / CSV (termasuk hasil export dari app ini)
   let headerRowIdx = -1
   const colMap: Record<string, number> = {}
   const findCol = (aliases: string[], headers: string[]) =>
@@ -406,7 +404,6 @@ export async function parseCommissionFile(
     const rawName = getCellText(ws, r, colMap.staff)
     if (!rawName || /^(total|grand total)/i.test(rawName)) continue
 
-    // Lewati baris POS bila re-import CSV export app ini
     const rawSrc = colMap.source !== undefined ? getCellText(ws, r, colMap.source) : ''
     if (rawSrc && rawSrc.toLowerCase() === 'pos') {
       skipped.push({
@@ -447,7 +444,11 @@ export async function parseCommissionFile(
     const rateRaw =
       colMap.rate !== undefined ? parseFlexibleNumber(getCell(ws, r, colMap.rate)?.v) : null
     const rateVal =
-      rateRaw === null ? null : rateRaw > 0 && rateRaw < 1 ? Math.round(rateRaw * 10000) / 100 : rateRaw
+      rateRaw === null
+        ? null
+        : rateRaw > 0 && rateRaw < 1
+          ? Math.round(rateRaw * 10000) / 100
+          : rateRaw
     const notesText =
       colMap.notes !== undefined ? getCellText(ws, r, colMap.notes) || null : `Import ${file.name}`
     const poolText = colMap.pool !== undefined ? getCellText(ws, r, colMap.pool).toLowerCase() : ''
@@ -505,7 +506,11 @@ export function exportCommissionExcel(params: {
   rows: CommissionRow[]
   formatRole: (role: string) => string
   formatDateTime: (iso: string | null) => string
+  getCategoryLabel?: (code: string) => string
 }) {
+  const catLabel = (code: string) =>
+    params.getCategoryLabel ? params.getCategoryLabel(code) : code
+
   const recapData = params.rows.map((r) => ({
     Outlet: params.branchName,
     Bulan: params.month,
@@ -529,11 +534,9 @@ export function exportCommissionExcel(params: {
         Pool: d.is_pool ? 'ya' : 'tidak',
         Role: r.is_pool ? 'Akun Pool' : params.formatRole(r.staff_role),
         Tanggal:
-          d.source === 'pos'
-            ? params.formatDateTime(d.paid_at)
-            : d.entry_date || '',
+          d.source === 'pos' ? params.formatDateTime(d.paid_at) : d.entry_date || '',
         Periode: d.period_label || params.month,
-        Kategori: d.category,
+        Kategori: d.source === 'pos' ? 'POS' : catLabel(d.category),
         Invoice: d.invoice_id ? `INV-${d.invoice_id.slice(0, 8).toUpperCase()}` : '',
         Pelanggan: d.source === 'pos' ? d.customer_name : '',
         Keterangan: d.description,

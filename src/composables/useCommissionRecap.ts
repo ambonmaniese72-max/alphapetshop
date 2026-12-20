@@ -2,8 +2,10 @@ import { computed, ref, type Ref } from 'vue'
 import { supabase } from '@/lib/supabase'
 import {
   BRANCH_OPTIONS,
+  DEFAULT_COMMISSION_CATEGORIES,
   type BranchId,
   type CommissionAdjustmentPayload,
+  type CommissionCategoryItem,
   type CommissionEmployeeLite,
   type CommissionRow,
 } from '@/types/commission'
@@ -17,6 +19,19 @@ const formatSourceLabel = (source: string) => {
   return source || 'Penyesuaian'
 }
 
+const slugifyCategory = (val: string) =>
+  (val || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'kategori'
+
+const makeDefaultCategories = (branchId: BranchId): CommissionCategoryItem[] =>
+  DEFAULT_COMMISSION_CATEGORIES.map((c) => ({
+    id: null,
+    branch_id: branchId,
+    ...c,
+  }))
+
 export function useCommissionRecap(options: {
   branchId: Ref<BranchId>
   employees: Ref<CommissionEmployeeLite[]>
@@ -27,6 +42,8 @@ export function useCommissionRecap(options: {
   downloadCsv: (rows: (string | number)[][], filename: string) => void
 }) {
   const rows = ref<CommissionRow[]>([])
+  const categories = ref<CommissionCategoryItem[]>(makeDefaultCategories(options.branchId.value))
+  const categoryTableReady = ref(true)
   const loading = ref(false)
   const saving = ref(false)
   const errorMsg = ref('')
@@ -38,6 +55,132 @@ export function useCommissionRecap(options: {
       options.branchId.value
   )
 
+  const getCategoryLabel = (code: string) => {
+    const key = (code || '').trim().toLowerCase()
+    if (key === 'pos') return 'POS'
+    const found = categories.value.find((c) => c.code.toLowerCase() === key)
+    return found?.label || code || 'Lainnya'
+  }
+
+  const getCategoryDefaultRate = (code: string): number | null => {
+    const key = (code || '').trim().toLowerCase()
+    const found = categories.value.find((c) => c.code.toLowerCase() === key)
+    if (!found || found.default_rate === null || found.default_rate === undefined) return null
+    const n = Number(found.default_rate)
+    return Number.isFinite(n) ? n : null
+  }
+
+  const fetchCategories = async () => {
+    const { data, error } = await supabase
+      .from('commission_categories')
+      .select('id, branch_id, code, label, default_rate, is_system, sort_order')
+      .eq('branch_id', options.branchId.value)
+      .order('sort_order', { ascending: true })
+      .order('label', { ascending: true })
+
+    if (error) {
+      categoryTableReady.value = false
+      categories.value = makeDefaultCategories(options.branchId.value)
+      return
+    }
+
+    categoryTableReady.value = true
+    if (data && data.length > 0) {
+      categories.value = data.map((item: any) => ({
+        id: String(item.id),
+        branch_id: item.branch_id as BranchId,
+        code: String(item.code),
+        label: String(item.label),
+        default_rate:
+          item.default_rate !== null && item.default_rate !== undefined
+            ? Number(item.default_rate)
+            : null,
+        is_system: Boolean(item.is_system),
+        sort_order: Number(item.sort_order ?? 100),
+      }))
+    } else {
+      categories.value = makeDefaultCategories(options.branchId.value)
+    }
+  }
+
+  const saveCategory = async (payload: {
+    id: string | null
+    label: string
+    default_rate: number | null
+  }) => {
+    const cleanLabel = payload.label.trim()
+    if (!cleanLabel) throw new Error('Nama kategori wajib diisi.')
+
+    saving.value = true
+    errorMsg.value = ''
+    try {
+      if (payload.id) {
+        const { error } = await supabase
+          .from('commission_categories')
+          .update({
+            label: cleanLabel,
+            default_rate: payload.default_rate,
+          })
+          .eq('id', payload.id)
+          .eq('branch_id', options.branchId.value)
+        if (error) throw error
+      } else {
+        const baseCode = slugifyCategory(cleanLabel)
+        const existingCodes = new Set(categories.value.map((c) => c.code.toLowerCase()))
+        let nextCode = baseCode
+        let suffix = 2
+        while (existingCodes.has(nextCode)) {
+          nextCode = `${baseCode}-${suffix}`
+          suffix += 1
+        }
+        const maxSort = categories.value.reduce((m, c) => Math.max(m, c.sort_order || 0), 60)
+        const { error } = await supabase.from('commission_categories').insert({
+          branch_id: options.branchId.value,
+          code: nextCode,
+          label: cleanLabel,
+          default_rate: payload.default_rate,
+          is_system: false,
+          sort_order: maxSort + 10,
+        })
+        if (error) throw error
+      }
+      await fetchCategories()
+    } catch (err: any) {
+      const msg = err?.message || 'Gagal menyimpan kategori komisi'
+      errorMsg.value = msg.includes('commission_categories')
+        ? 'Tabel commission_categories belum dibuat. Jalankan SQL kategori di Supabase terlebih dahulu.'
+        : msg
+      throw new Error(errorMsg.value)
+    } finally {
+      saving.value = false
+    }
+  }
+
+  const deleteCategory = async (cat: CommissionCategoryItem) => {
+    if (!cat.id) {
+      throw new Error('Jalankan SQL commission_categories di Supabase terlebih dahulu.')
+    }
+    if (cat.code === 'ongkir') {
+      throw new Error('Kategori Ongkir tidak bisa dihapus karena terhubung ke kalkulator jarak (label & rate tetap bisa diedit).')
+    }
+    saving.value = true
+    errorMsg.value = ''
+    try {
+      const { error } = await supabase
+        .from('commission_categories')
+        .delete()
+        .eq('id', cat.id)
+        .eq('branch_id', options.branchId.value)
+      if (error) throw error
+      await fetchCategories()
+    } catch (err: any) {
+      errorMsg.value = err?.message || 'Gagal menghapus kategori komisi'
+      throw err
+    } finally {
+      saving.value = false
+    }
+  }
+
   const fetchRecap = async () => {
     if (!options.month.value) return
     loading.value = true
@@ -45,7 +188,6 @@ export function useCommissionRecap(options: {
     try {
       const { startIso, endIso } = options.getMonthRange(options.month.value)
 
-      // Selama tabel invoices belum punya branch_id, transaksi POS hanya dibaca di Alpha Petshop
       const posPromise =
         options.branchId.value === 'alpha'
           ? supabase
@@ -69,7 +211,7 @@ export function useCommissionRecap(options: {
         .order('entry_date', { ascending: false, nullsFirst: false })
         .order('created_at', { ascending: false })
 
-      const [posRes, adjRes] = await Promise.all([posPromise, adjPromise])
+      const [posRes, adjRes] = await Promise.all([posPromise, adjPromise, fetchCategories()])
       if (posRes.error) throw posRes.error
       if (adjRes.error) throw adjRes.error
 
@@ -101,7 +243,6 @@ export function useCommissionRecap(options: {
         return map.get(key)!
       }
 
-      // 1. Transaksi POS Lunas (khusus alpha sampai invoices bermigrasi branch_id)
       ;(posRes.data ?? []).forEach((item: any, idx: number) => {
         const sid = item.staff_id as string
         const emp = options.employees.value.find((e) => e.id === sid)
@@ -138,7 +279,6 @@ export function useCommissionRecap(options: {
         })
       })
 
-      // 2. Data Manual / Import / Migrasi (strict per branch_id)
       ;(adjRes.data ?? []).forEach((adj: any) => {
         const label = String(adj.staff_label || '').trim() || 'Tanpa Nama'
         const isPool = Boolean(adj.is_pool)
@@ -397,7 +537,7 @@ export function useCommissionRecap(options: {
           r.is_pool ? 'Akun Pool' : options.formatRole(r.staff_role),
           d.source === 'pos' ? options.formatDateTime(d.paid_at) : d.entry_date || '',
           d.period_label || options.month.value,
-          d.category,
+          d.source === 'pos' ? 'POS' : getCategoryLabel(d.category),
           d.invoice_id ? `INV-${d.invoice_id.slice(0, 8).toUpperCase()}` : '',
           d.source === 'pos' ? d.customer_name : '',
           d.description,
@@ -422,11 +562,14 @@ export function useCommissionRecap(options: {
       rows: rows.value,
       formatRole: options.formatRole,
       formatDateTime: options.formatDateTime,
+      getCategoryLabel,
     })
   }
 
   return {
     rows,
+    categories,
+    categoryTableReady,
     loading,
     saving,
     errorMsg,
@@ -438,6 +581,11 @@ export function useCommissionRecap(options: {
     totalPosCommission,
     totalAdjCommission,
     totalCommission,
+    getCategoryLabel,
+    getCategoryDefaultRate,
+    fetchCategories,
+    saveCategory,
+    deleteCategory,
     fetchRecap,
     createAdjustment,
     updateAdjustment,

@@ -19,15 +19,18 @@ import {
   FileSpreadsheet,
   Pencil,
   Plus,
+  Settings,
   Trash2,
   Upload,
   X,
 } from 'lucide-vue-next'
 import {
   BRANCH_OPTIONS,
-  CATEGORY_OPTIONS,
+  ONGKIR_DISTANCE_PRESETS,
+  calcOngkirTariff,
   type BranchId,
   type CommissionCategory,
+  type CommissionCategoryItem,
   type CommissionDetail,
   type CommissionEmployeeLite,
   type ImportParseResult,
@@ -55,6 +58,8 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const {
   rows,
+  categories,
+  categoryTableReady,
   loading,
   saving,
   errorMsg,
@@ -66,6 +71,10 @@ const {
   totalPosCommission,
   totalAdjCommission,
   totalCommission,
+  getCategoryLabel,
+  getCategoryDefaultRate,
+  saveCategory,
+  deleteCategory,
   fetchRecap,
   createAdjustment,
   updateAdjustment,
@@ -106,6 +115,7 @@ defineExpose({ refresh: fetchRecap })
 // === MODAL CRUD MANUAL ===
 const showFormModal = ref(false)
 const editingId = ref<string | null>(null)
+const editingSource = ref('manual')
 const form = reactive({
   staff_id: '',
   staff_label: '',
@@ -114,6 +124,7 @@ const form = reactive({
   period_month: '',
   period_label: '',
   category: 'grooming' as CommissionCategory,
+  distance_km: '' as string | number,
   item_count: 1,
   sales_amount: '' as string | number,
   commission_rate: '' as string | number,
@@ -121,18 +132,88 @@ const form = reactive({
   notes: '',
 })
 
+const isOngkirCategory = computed(() => form.category === 'ongkir')
+
+const parsedDistanceKm = computed<number | null>(() => {
+  const raw = String(form.distance_km ?? '').replace(',', '.').trim()
+  if (!raw) return null
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 0 ? n : null
+})
+
+const ongkirUnitTariff = computed<number | null>(() => {
+  if (!isOngkirCategory.value || parsedDistanceKm.value === null) return null
+  return calcOngkirTariff(parsedDistanceKm.value)
+})
+
+const hasUnknownSelectedCategory = computed(
+  () => Boolean(form.category) && !categories.value.some((c) => c.code === form.category)
+)
+
+const applyOngkirDistance = (updateNote = true) => {
+  if (!isOngkirCategory.value || parsedDistanceKm.value === null) return
+  const unit = calcOngkirTariff(parsedDistanceKm.value)
+  const qty = Math.max(1, Math.round(Number(form.item_count) || 1))
+  const totalSales = unit * qty
+  form.sales_amount = totalSales
+  const rate = Number(form.commission_rate)
+  if (Number.isFinite(rate) && rate >= 0) {
+    form.commission_amount = Math.round((totalSales * rate) / 100)
+  }
+  if (updateNote) {
+    const kmLabel = String(parsedDistanceKm.value).replace('.', ',')
+    const curNotes = form.notes.trim()
+    if (!curNotes || /^ongkir\s+[\d.,]+\s*km/i.test(curNotes)) {
+      form.notes = qty > 1 ? `Ongkir ${kmLabel} km (${qty}x)` : `Ongkir ${kmLabel} km`
+    }
+  }
+}
+
+const selectDistancePreset = (km: number) => {
+  form.distance_km = String(km)
+  applyOngkirDistance(true)
+}
+
+const onItemCountInput = () => {
+  if (isOngkirCategory.value && parsedDistanceKm.value !== null) {
+    applyOngkirDistance(true)
+  }
+}
+
+const onCategoryChange = () => {
+  const defRate = getCategoryDefaultRate(form.category)
+  if (form.category === 'ongkir') {
+    form.commission_rate = defRate ?? 10
+    if (parsedDistanceKm.value !== null) {
+      applyOngkirDistance(true)
+    } else {
+      calcFromRate()
+    }
+    return
+  }
+  if (defRate !== null) {
+    form.commission_rate = defRate
+    calcFromRate()
+  }
+}
+
 const openCreateModal = () => {
   editingId.value = null
+  editingSource.value = 'manual'
   form.staff_id = ''
   form.staff_label = ''
   form.is_pool = false
   form.entry_date = new Date().toISOString().slice(0, 10)
   form.period_month = props.month
   form.period_label = ''
-  form.category = 'grooming'
+  const defaultCat = categories.value.some((c) => c.code === 'grooming')
+    ? 'grooming'
+    : categories.value[0]?.code || 'lainnya'
+  form.category = defaultCat
+  form.distance_km = ''
   form.item_count = 1
   form.sales_amount = ''
-  form.commission_rate = 5
+  form.commission_rate = getCategoryDefaultRate(defaultCat) ?? 5
   form.commission_amount = 0
   form.notes = ''
   showFormModal.value = true
@@ -141,6 +222,7 @@ const openCreateModal = () => {
 const openEditModal = (staffName: string, staffId: string, d: CommissionDetail) => {
   if (!d.id) return
   editingId.value = d.id
+  editingSource.value = d.source_code || 'manual'
   const matchedEmp = props.employees.find((e) => e.id === staffId)
   form.staff_id = d.is_pool ? '' : matchedEmp?.id || ''
   form.staff_label = staffName
@@ -148,9 +230,12 @@ const openEditModal = (staffName: string, staffId: string, d: CommissionDetail) 
   form.entry_date = d.entry_date || ''
   form.period_month = props.month
   form.period_label = d.period_label || ''
-  form.category = (CATEGORY_OPTIONS.some((c) => c.value === d.category)
-    ? d.category
-    : 'lainnya') as CommissionCategory
+  form.category = d.category || 'lainnya'
+  const kmMatch =
+    d.category === 'ongkir' && d.notes
+      ? d.notes.match(/(\d+(?:[.,]\d+)?)\s*km/i)
+      : null
+  form.distance_km = kmMatch ? kmMatch[1].replace(',', '.') : ''
   form.item_count = d.item_count
   form.sales_amount = d.subtotal ?? ''
   form.commission_rate = d.commission_rate ?? ''
@@ -192,8 +277,8 @@ const submitForm = async () => {
     period_month: /^\d{4}-\d{2}$/.test(form.period_month) ? form.period_month : props.month,
     period_label: form.period_label.trim() || null,
     entry_date: form.entry_date || null,
-    source: 'manual',
-    category: form.category,
+    source: editingId.value ? editingSource.value : 'manual',
+    category: form.category || 'lainnya',
     staff_id: form.is_pool ? null : form.staff_id || null,
     staff_label: label,
     is_pool: form.is_pool,
@@ -233,6 +318,81 @@ const onDeleteBatch = async (code: string, label: string, count: number) => {
     return
   }
   await deleteBySource(code)
+}
+
+// === MODAL KELOLA KATEGORI CUSTOM ===
+const showCategoryModal = ref(false)
+const catErrorMsg = ref('')
+const catForm = reactive({
+  id: null as string | null,
+  label: '',
+  default_rate: '' as string | number,
+})
+
+const resetCatForm = () => {
+  catForm.id = null
+  catForm.label = ''
+  catForm.default_rate = ''
+  catErrorMsg.value = ''
+}
+
+const openCategoryModal = () => {
+  resetCatForm()
+  showCategoryModal.value = true
+}
+
+const editCategoryItem = (cat: CommissionCategoryItem) => {
+  catErrorMsg.value = ''
+  if (!cat.id) {
+    catErrorMsg.value =
+      'Tabel commission_categories belum dibuat di Supabase. Jalankan SQL kategori terlebih dahulu.'
+    return
+  }
+  catForm.id = cat.id
+  catForm.label = cat.label
+  catForm.default_rate = cat.default_rate ?? ''
+}
+
+const submitCategoryForm = async () => {
+  catErrorMsg.value = ''
+  const label = catForm.label.trim()
+  if (!label) {
+    catErrorMsg.value = 'Nama kategori wajib diisi.'
+    return
+  }
+  const rateRaw = String(catForm.default_rate ?? '').trim()
+  const rateVal = rateRaw === '' ? null : Number(rateRaw)
+  if (rateVal !== null && (!Number.isFinite(rateVal) || rateVal < 0)) {
+    catErrorMsg.value = 'Rate default harus berupa angka >= 0.'
+    return
+  }
+  try {
+    await saveCategory({
+      id: catForm.id,
+      label,
+      default_rate: rateVal,
+    })
+    resetCatForm()
+  } catch (err: any) {
+    catErrorMsg.value = err?.message || 'Gagal menyimpan kategori.'
+  }
+}
+
+const onDeleteCategory = async (cat: CommissionCategoryItem) => {
+  catErrorMsg.value = ''
+  if (
+    !window.confirm(
+      `Hapus kategori "${cat.label}" dari ${currentBranchName.value}? Data komisi lama tetap aman.`
+    )
+  ) {
+    return
+  }
+  try {
+    await deleteCategory(cat)
+    if (catForm.id === cat.id) resetCatForm()
+  } catch (err: any) {
+    catErrorMsg.value = err?.message || 'Gagal menghapus kategori.'
+  }
 }
 
 // === MODAL IMPORT EXCEL / CSV ===
@@ -370,9 +530,10 @@ const confirmImport = async () => {
       sales_amount: r.sales_amount,
       commission_rate: rateVal,
       commission_amount: commVal,
-      notes: useRecalc && r.commission_amount !== commVal
-        ? `${r.notes || ''} [hitung ulang dari Rp ${r.excel_commission_amount}]`.trim()
-        : r.notes,
+      notes:
+        useRecalc && r.commission_amount !== commVal
+          ? `${r.notes || ''} [hitung ulang dari Rp ${r.excel_commission_amount}]`.trim()
+          : r.notes,
       import_key: r.import_key,
     }
   })
@@ -393,7 +554,6 @@ const confirmImport = async () => {
       @change="onFileSelected"
     />
 
-    <!-- Pemilih outlet terisolasi (tanpa mode gabungan Semua Outlet) -->
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
         <button
@@ -466,11 +626,14 @@ const confirmImport = async () => {
         <div>
           <CardTitle class="text-base">Rekap Komisi — {{ currentBranchName }}</CardTitle>
           <p class="text-xs text-muted-foreground mt-0.5">
-            Kelola komisi manual, import Excel/CSV (multi-blok maupun tabel standar), dan export laporan.
+            Kelola komisi manual, kategori custom, kalkulator jarak ongkir, import Excel/CSV, dan export.
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <Input :model-value="month" @update:model-value="onMonthUpdate" class="w-36 h-8 text-xs" type="month"/>
+          <Button @click="openCategoryModal" class="gap-1.5 h-8 text-xs" size="sm" variant="outline">
+            <Settings class="h-3.5 w-3.5"/> Kategori
+          </Button>
           <Button @click="openCreateModal" class="gap-1.5 h-8 text-xs" size="sm">
             <Plus class="h-3.5 w-3.5"/> Tambah
           </Button>
@@ -486,7 +649,6 @@ const confirmImport = async () => {
         </div>
       </CardHeader>
 
-      <!-- Chip batch sumber agar mudah hapus 1 batch import/migrasi -->
       <div v-if="availableSources.length > 0" class="px-6 pb-3 flex flex-wrap gap-1.5">
         <span
           v-for="src in availableSources"
@@ -602,7 +764,9 @@ const confirmImport = async () => {
                                   : d.entry_date || d.period_label || month
                               }}
                             </td>
-                            <td class="px-3 py-1.5 capitalize whitespace-nowrap">{{ d.category }}</td>
+                            <td class="px-3 py-1.5 whitespace-nowrap">
+                              {{ d.source === 'pos' ? 'POS' : getCategoryLabel(d.category) }}
+                            </td>
                             <td class="px-3 py-1.5">{{ d.description }}</td>
                             <td class="px-3 py-1.5 text-right whitespace-nowrap">{{ d.item_count }}</td>
                             <td class="px-3 py-1.5 text-right whitespace-nowrap">
@@ -660,7 +824,7 @@ const confirmImport = async () => {
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       @click.self="showFormModal = false"
     >
-      <div class="w-full max-w-lg rounded-lg border border-border bg-background p-5 shadow-xl space-y-4">
+      <div class="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-lg border border-border bg-background p-5 shadow-xl space-y-4">
         <div class="flex items-center justify-between">
           <div>
             <h3 class="text-base font-semibold">
@@ -713,23 +877,97 @@ const confirmImport = async () => {
               <span class="font-medium">Tanggal Item</span>
               <Input class="h-9 text-xs" type="date" v-model="form.entry_date"/>
             </label>
-            <label class="space-y-1 text-xs">
-              <span class="font-medium">Kategori</span>
+            <div class="space-y-1 text-xs">
+              <div class="flex items-center justify-between gap-1">
+                <span class="font-medium">Kategori</span>
+                <button
+                  type="button"
+                  class="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400"
+                  @click="openCategoryModal"
+                >
+                  Kelola
+                </button>
+              </div>
               <select
                 v-model="form.category"
                 class="w-full h-9 rounded-md border border-input bg-background px-2.5 text-xs"
+                @change="onCategoryChange"
               >
-                <option v-for="cat in CATEGORY_OPTIONS" :key="cat.value" :value="cat.value">
-                  {{ cat.label }}
+                <option v-for="cat in categories" :key="cat.code" :value="cat.code">
+                  {{ cat.label }}{{ cat.default_rate !== null ? ` (${cat.default_rate}%)` : '' }}
+                </option>
+                <option v-if="hasUnknownSelectedCategory" :value="form.category">
+                  {{ form.category }} (lama)
                 </option>
               </select>
-            </label>
+            </div>
+          </div>
+
+          <!-- Kalkulator jarak khusus kategori Ongkir -->
+          <div
+            v-if="isOngkirCategory"
+            class="rounded-md border border-sky-500/40 bg-sky-500/5 p-3 space-y-2 text-xs"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-medium text-sky-700 dark:text-sky-300">
+                Kalkulator Ongkir (Rate {{ form.commission_rate || 10 }}%)
+              </span>
+              <span class="text-[11px] text-muted-foreground">
+                0–2 km: 10k • &gt;2–3,9 km: 15k • 4–5,9 km: 20k • +5k/2 km
+              </span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+              <label class="space-y-1">
+                <span class="font-medium text-[11px]">Jarak (km)</span>
+                <Input
+                  v-model="form.distance_km"
+                  @input="applyOngkirDistance(true)"
+                  class="h-8 text-xs"
+                  inputmode="decimal"
+                  placeholder="cth: 2.5"
+                  type="text"
+                />
+              </label>
+              <div class="sm:col-span-2 flex flex-wrap gap-1.5">
+                <button
+                  v-for="preset in ONGKIR_DISTANCE_PRESETS"
+                  :key="preset.km"
+                  type="button"
+                  class="rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-muted transition-colors"
+                  :class="
+                    parsedDistanceKm === preset.km
+                      ? 'border-sky-500 bg-sky-500/15 font-medium text-sky-700 dark:text-sky-300'
+                      : ''
+                  "
+                  @click="selectDistancePreset(preset.km)"
+                >
+                  {{ preset.label }}
+                </button>
+              </div>
+            </div>
+
+            <p v-if="ongkirUnitTariff !== null" class="text-[11px] text-foreground/90">
+              Tarif/trip: <strong>{{ formatMoney(ongkirUnitTariff) }}</strong>
+              × {{ Math.max(1, Math.round(Number(form.item_count) || 1)) }} trip
+              = <strong>{{ formatMoney(Number(form.sales_amount) || 0) }}</strong>
+              → Komisi ({{ form.commission_rate || 0 }}%):
+              <strong class="text-emerald-600 dark:text-emerald-400">
+                {{ formatMoney(Number(form.commission_amount) || 0) }}
+              </strong>
+            </p>
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <label class="space-y-1 text-xs">
               <span class="font-medium">Jumlah Item</span>
-              <Input class="h-9 text-xs" min="1" type="number" v-model.number="form.item_count"/>
+              <Input
+                @input="onItemCountInput"
+                class="h-9 text-xs"
+                min="1"
+                type="number"
+                v-model.number="form.item_count"
+              />
             </label>
             <label class="space-y-1 text-xs">
               <span class="font-medium">Omzet (Rp)</span>
@@ -768,6 +1006,137 @@ const confirmImport = async () => {
       </div>
     </div>
 
+    <!-- MODAL KELOLA KATEGORI CUSTOM -->
+    <div
+      v-if="showCategoryModal"
+      class="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+      @click.self="showCategoryModal = false"
+    >
+      <div class="w-full max-w-md max-h-[85vh] flex flex-col rounded-lg border border-border bg-background shadow-xl">
+        <div class="flex items-center justify-between border-b border-border p-4">
+          <div>
+            <h3 class="text-base font-semibold">Kelola Kategori Komisi</h3>
+            <p class="text-xs text-muted-foreground">Outlet: {{ currentBranchName }}</p>
+          </div>
+          <button
+            type="button"
+            class="rounded p-1 text-muted-foreground hover:bg-muted"
+            @click="showCategoryModal = false"
+          >
+            <X class="h-4 w-4"/>
+          </button>
+        </div>
+
+        <div class="overflow-y-auto p-4 space-y-4 text-xs">
+          <div
+            v-if="!categoryTableReady"
+            class="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300"
+          >
+            Tabel <code>commission_categories</code> belum tersedia di Supabase. Jalankan SQL pembuatan tabel terlebih dahulu agar perubahan kategori bisa disimpan.
+          </div>
+
+          <div
+            v-if="catErrorMsg"
+            class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
+          >
+            {{ catErrorMsg }}
+          </div>
+
+          <form class="rounded-md border border-border p-3 space-y-2.5" @submit.prevent="submitCategoryForm">
+            <p class="font-medium">
+              {{ catForm.id ? 'Edit Kategori' : 'Tambah Kategori Baru' }}
+            </p>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <label class="sm:col-span-2 space-y-1">
+                <span class="text-[11px] text-muted-foreground">Nama Kategori *</span>
+                <Input
+                  v-model="catForm.label"
+                  class="h-8 text-xs"
+                  placeholder="cth: Antar Jemput, Vaksin"
+                  required
+                />
+              </label>
+              <label class="space-y-1">
+                <span class="text-[11px] text-muted-foreground">Rate Default (%)</span>
+                <Input
+                  v-model="catForm.default_rate"
+                  class="h-8 text-xs"
+                  min="0"
+                  placeholder="opsional"
+                  step="0.01"
+                  type="number"
+                />
+              </label>
+            </div>
+            <div class="flex justify-end gap-2">
+              <Button
+                v-if="catForm.id"
+                @click="resetCatForm"
+                size="sm"
+                type="button"
+                variant="outline"
+                class="h-7 text-xs"
+              >
+                Batal Edit
+              </Button>
+              <Button :disabled="saving" size="sm" type="submit" class="h-7 text-xs">
+                {{ saving ? 'Menyimpan...' : catForm.id ? 'Simpan Kategori' : 'Tambah Kategori' }}
+              </Button>
+            </div>
+          </form>
+
+          <div class="divide-y divide-border rounded-md border border-border">
+            <div
+              v-for="cat in categories"
+              :key="cat.code"
+              class="flex items-center justify-between gap-2 px-3 py-2"
+            >
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="font-medium">{{ cat.label }}</span>
+                  <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    {{ cat.code }}
+                  </span>
+                  <span
+                    v-if="cat.code === 'ongkir'"
+                    class="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-700 dark:text-sky-300"
+                  >
+                    Kalkulator km
+                  </span>
+                </div>
+                <p class="text-[11px] text-muted-foreground">
+                  Rate default: {{ cat.default_rate !== null ? `${cat.default_rate}%` : 'manual' }}
+                </p>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  class="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  title="Edit kategori"
+                  @click="editCategoryItem(cat)"
+                >
+                  <Pencil class="h-3.5 w-3.5"/>
+                </button>
+                <button
+                  v-if="cat.code !== 'ongkir'"
+                  type="button"
+                  class="rounded p-1.5 text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
+                  title="Hapus kategori"
+                  @click="onDeleteCategory(cat)"
+                >
+                  <Trash2 class="h-3.5 w-3.5"/>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex justify-end border-t border-border p-3">
+          <Button @click="showCategoryModal = false" size="sm" variant="outline">Tutup</Button>
+        </div>
+      </div>
+    </div>
+
     <!-- MODAL PREVIEW IMPORT EXCEL / CSV -->
     <div
       v-if="showImportModal && importResult"
@@ -795,7 +1164,6 @@ const confirmImport = async () => {
         </div>
 
         <div class="overflow-y-auto p-4 space-y-4 text-xs">
-          <!-- Mapping & pilih blok -->
           <div class="rounded-md border border-border p-3 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <p class="font-medium">Mapping Nama & Pilih Blok yang Diimpor</p>
@@ -870,7 +1238,6 @@ const confirmImport = async () => {
             {{ importResult.skipped.map((s) => `${s.block_title} R${s.row_num}`).join(', ') }}
           </div>
 
-          <!-- Tabel preview -->
           <div class="overflow-x-auto rounded-md border border-border">
             <table class="w-full text-[11px]">
               <thead class="bg-muted/50 text-muted-foreground">

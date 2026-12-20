@@ -11,21 +11,53 @@ export const BRANCH_OPTIONS: BranchOption[] = [
   { id: 'pawfect-bu', name: 'Pawfect Banyu Urip' },
 ]
 
-export type CommissionCategory =
-  | 'grooming'
-  | 'dokter'
-  | 'ongkir'
-  | 'hotel'
-  | 'migrasi'
-  | 'lainnya'
+export type CommissionCategory = string
 
-export const CATEGORY_OPTIONS: { value: CommissionCategory; label: string }[] = [
-  { value: 'grooming', label: 'Grooming' },
-  { value: 'dokter', label: 'Dokter' },
-  { value: 'ongkir', label: 'Ongkir' },
-  { value: 'hotel', label: 'Hotel' },
-  { value: 'migrasi', label: 'Migrasi / Saldo Awal' },
-  { value: 'lainnya', label: 'Lainnya' },
+export interface CommissionCategoryItem {
+  id: string | null
+  branch_id: BranchId
+  code: string
+  label: string
+  default_rate: number | null
+  is_system: boolean
+  sort_order: number
+}
+
+export const DEFAULT_COMMISSION_CATEGORIES: Omit<
+  CommissionCategoryItem,
+  'id' | 'branch_id'
+>[] = [
+  { code: 'grooming', label: 'Grooming', default_rate: 5, is_system: true, sort_order: 10 },
+  { code: 'dokter', label: 'Dokter', default_rate: null, is_system: true, sort_order: 20 },
+  { code: 'ongkir', label: 'Ongkir', default_rate: 10, is_system: true, sort_order: 30 },
+  { code: 'hotel', label: 'Hotel', default_rate: null, is_system: true, sort_order: 40 },
+  { code: 'migrasi', label: 'Migrasi / Saldo Awal', default_rate: null, is_system: true, sort_order: 50 },
+  { code: 'lainnya', label: 'Lainnya', default_rate: null, is_system: true, sort_order: 60 },
+]
+
+export const CATEGORY_OPTIONS: { value: CommissionCategory; label: string }[] =
+  DEFAULT_COMMISSION_CATEGORIES.map((c) => ({ value: c.code, label: c.label }))
+
+/**
+ * Tarif ongkir per trip berdasarkan jarak (km):
+ * - 0 s/d 2 km   : Rp 10.000
+ * - >2 s/d <4 km : Rp 15.000 (termasuk 2.5, 2.6 - 2.9, 3.x)
+ * - 4 s/d <6 km  : Rp 20.000
+ * - 6 s/d <8 km  : Rp 25.000
+ * Kelipatan +Rp 5.000 setiap 2 km.
+ */
+export function calcOngkirTariff(distanceKm: number): number {
+  if (!Number.isFinite(distanceKm) || distanceKm < 0) return 0
+  if (distanceKm <= 2) return 10000
+  return 10000 + Math.floor(distanceKm / 2) * 5000
+}
+
+export const ONGKIR_DISTANCE_PRESETS: { label: string; km: number }[] = [
+  { label: '≤2 km (10k)', km: 2 },
+  { label: '2,5 km (15k)', km: 2.5 },
+  { label: '4 km (20k)', km: 4 },
+  { label: '6 km (25k)', km: 6 },
+  { label: '8 km (30k)', km: 8 },
 ]
 
 export interface CommissionEmployeeLite {
