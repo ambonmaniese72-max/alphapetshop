@@ -1,4 +1,5 @@
-﻿export interface RetailProduct {
+export interface RetailProduct {
+  barcode?: string | null
   id: string
   sku: string | null
   name: string
@@ -13,6 +14,7 @@
 }
 
 export interface ClinicMedicine {
+  barcode?: string | null
   id: string
   name: string
   base_unit: string

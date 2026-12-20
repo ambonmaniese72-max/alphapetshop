@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabase'
 import type { RetailProduct, ClinicMedicine, ServiceItem, CartItem, Invoice } from '@/types/database'
 import ReceiptModal, { type CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
 import CashierShiftModal, { type CashierShift } from '@/components/billing/CashierShiftModal.vue'
+import BarcodeScannerModal from '@/components/common/BarcodeScannerModal.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -26,6 +27,7 @@ import {
   Check,
   PawPrint,
   Wallet,
+  ScanBarcode,
 } from 'lucide-vue-next'
 
 type CatalogTab = 'retail' | 'medicine' | 'service'
@@ -106,6 +108,9 @@ const amountReceived = ref<number>(0)
 const completedInvoice = ref<CompletedInvoice | null>(null)
 const activeShift = ref<CashierShift | null>(null)
 const showShiftModal = ref(false)
+const showScannerModal = ref(false)
+const scanStatusMsg = ref<string | null>(null)
+const scanStatusType = ref<'success' | 'warning' | 'error' | null>(null)
 
 // Customer picker & quick-add state
 const showCustomerModal = ref(false)
@@ -264,12 +269,21 @@ const fetchAll = async () => {
 const filteredRetail = computed(() => {
   const q = searchQuery.value.toLowerCase().trim()
   return q
-    ? retailProducts.value.filter((p) => p.name.toLowerCase().includes(q) || (p.sku ?? '').toLowerCase().includes(q))
+    ? retailProducts.value.filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          (p.sku ?? '').toLowerCase().includes(q) ||
+          ((p as any).barcode ?? '').toLowerCase().includes(q)
+      )
     : retailProducts.value
 })
 const filteredMedicines = computed(() => {
   const q = searchQuery.value.toLowerCase().trim()
-  return q ? clinicMedicines.value.filter((m) => m.name.toLowerCase().includes(q)) : clinicMedicines.value
+  return q
+    ? clinicMedicines.value.filter(
+        (m) => m.name.toLowerCase().includes(q) || ((m as any).barcode ?? '').toLowerCase().includes(q)
+      )
+    : clinicMedicines.value
 })
 const filteredServices = computed(() => {
   const q = searchQuery.value.toLowerCase().trim()
@@ -325,6 +339,79 @@ const updateQty = (index: number, newQty: number) => {
   item.qty = Number(newQty.toFixed(2))
   item.subtotal = item.qty * item.unit_price
   recalcCommission(item)
+}
+
+const handleBarcodeDetected = (rawCode: string) => {
+  const code = rawCode.trim()
+  if (!code) return
+  const lower = code.toLowerCase()
+
+  const retailMatch = retailProducts.value.find(
+    (p) => ((p as any).barcode ?? '').trim().toLowerCase() === lower
+  ) ?? retailProducts.value.find(
+    (p) => (p.sku ?? '').trim().toLowerCase() === lower && p.sku
+  )
+
+  if (retailMatch) {
+    addToCart(
+      {
+        item_type: 'retail',
+        reference_id: retailMatch.id,
+        description: retailMatch.name,
+        unit: retailMatch.unit,
+        unit_price: retailMatch.selling_price,
+      },
+      1
+    )
+    const inCart = cart.value.find((c) => c.item_type === 'retail' && c.reference_id === retailMatch.id)
+    const msg = `Ditambahkan: ${retailMatch.name} (Qty ${inCart?.qty ?? 1} ${retailMatch.unit})`
+    scanStatusType.value = 'success'
+    scanStatusMsg.value = msg
+    showSuccess(msg)
+    return
+  }
+
+  const medMatch = clinicMedicines.value.find(
+    (m) => ((m as any).barcode ?? '').trim().toLowerCase() === lower
+  )
+  if (medMatch) {
+    addToCart(
+      {
+        item_type: 'medicine',
+        reference_id: medMatch.id,
+        description: medMatch.name,
+        unit: medMatch.base_unit,
+        unit_price: medMatch.unit_price,
+      },
+      0.5
+    )
+    const inCart = cart.value.find((c) => c.item_type === 'medicine' && c.reference_id === medMatch.id)
+    const msg = `Ditambahkan: ${medMatch.name} (Qty ${inCart?.qty ?? 0.5} ${medMatch.base_unit})`
+    scanStatusType.value = 'success'
+    scanStatusMsg.value = msg
+    showSuccess(msg)
+    return
+  }
+
+  const errTxt = `Barcode "${code}" belum terdaftar di katalog.`
+  scanStatusType.value = 'error'
+  scanStatusMsg.value = errTxt
+  errorMsg.value = errTxt
+}
+
+const handlePosSearchEnter = () => {
+  const q = searchQuery.value.trim()
+  if (!q) return
+  const lower = q.toLowerCase()
+  const exactExists =
+    retailProducts.value.some(
+      (p) => ((p as any).barcode ?? '').trim().toLowerCase() === lower || (p.sku ?? '').trim().toLowerCase() === lower
+    ) ||
+    clinicMedicines.value.some((m) => ((m as any).barcode ?? '').trim().toLowerCase() === lower)
+  if (exactExists) {
+    handleBarcodeDetected(q)
+    searchQuery.value = ''
+  }
 }
 
 const selectOwner = (owner: OwnerRow) => {
@@ -774,9 +861,26 @@ onMounted(fetchAll)
               {{ tab.label }}
             </button>
           </div>
-          <div class="relative w-full sm:w-64">
-            <Search class="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="searchQuery" placeholder="Search name or SKU..." class="pl-9" />
+          <div class="flex items-center gap-2 w-full sm:w-auto">
+            <div class="relative flex-1 sm:w-64">
+              <Search class="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                v-model="searchQuery"
+                placeholder="Cari nama, SKU, atau barcode..."
+                class="pl-9"
+                @keydown.enter.prevent="handlePosSearchEnter"
+              />
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              class="h-9 gap-1.5 shrink-0"
+              @click="scanStatusMsg = null; showScannerModal = true"
+            >
+              <ScanBarcode class="h-4 w-4" />
+              <span>Scan</span>
+            </Button>
           </div>
         </div>
 
@@ -1290,5 +1394,6 @@ onMounted(fetchAll)
 
     <ReceiptModal :invoice="completedInvoice" @close="completedInvoice = null" />
     <CashierShiftModal :open="showShiftModal" :active-shift="activeShift" @close="showShiftModal = false" @updated="(s) => (activeShift = s)" @error="(m) => (errorMsg = m)" />
+    <BarcodeScannerModal :open="showScannerModal" :continuous="true" title="Scan Barcode Kasir (POS)" hint="Scan kemasan untuk langsung memasukkan barang ke keranjang." :status-message="scanStatusMsg" :status-type="scanStatusType" @close="showScannerModal = false" @detected="handleBarcodeDetected" />
   </div>
 </template>
