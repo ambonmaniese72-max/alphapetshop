@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { supabase } from '@/lib/supabase'
+import { useActiveBranch } from '@/composables/useActiveBranch'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -8,6 +9,7 @@ import { X } from 'lucide-vue-next'
 
 export interface CashierShift {
   id: string
+  branch_id?: string
   opened_by: string
   opening_cash: number
   expected_cash: number | null
@@ -30,9 +32,12 @@ const emit = defineEmits<{
   (e: 'error', msg: string): void
 }>()
 
+const { activeBranchId, activeBranch } = useActiveBranch()
+
 const saving = ref(false)
 const loadingSummary = ref(false)
 const movementLoadError = ref('')
+let summarySeq = 0
 
 // Open form
 const openedBy = ref('Kasir')
@@ -51,6 +56,19 @@ const txCount = ref(0)
 const actualCash = ref<number>(0)
 const notes = ref('')
 
+const shiftBranchLabel = computed(() => {
+  const shiftBranch = props.activeShift?.branch_id
+  if (shiftBranch && shiftBranch !== activeBranchId.value) {
+    return shiftBranch.toUpperCase()
+  }
+  return activeBranch.value.name
+})
+
+const isBranchMismatch = computed(() => {
+  const shiftBranch = props.activeShift?.branch_id
+  return Boolean(shiftBranch && shiftBranch !== activeBranchId.value)
+})
+
 const formatIDR = (val: number) =>
   new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(val || 0)
 
@@ -68,23 +86,44 @@ const expectedCash = computed(() => {
 
 const cashDiff = computed(() => Number(actualCash.value || 0) - expectedCash.value)
 
+const resetSummary = () => {
+  cashSales.value = 0
+  cashDepositTotal.value = 0
+  qrisSales.value = 0
+  otherNonCashSales.value = 0
+  depositTotal.value = 0
+  settlementTotal.value = 0
+  cashInTotal.value = 0
+  cashOutTotal.value = 0
+  txCount.value = 0
+  actualCash.value = 0
+}
+
 const loadShiftSummary = async () => {
-  if (!props.activeShift) return
+  const shift = props.activeShift
+  if (!shift) return
+  const seq = ++summarySeq
+  const branch = shift.branch_id || activeBranchId.value
   loadingSummary.value = true
   movementLoadError.value = ''
+  resetSummary()
   try {
     const [payRes, movRes] = await Promise.all([
       supabase
         .from('invoice_payments')
-        .select('amount, payment_method, payment_type, invoices!inner(status)')
+        .select('amount, payment_method, payment_type, invoices!inner(status, branch_id)')
+        .eq('branch_id', branch)
+        .eq('invoices.branch_id', branch)
         .neq('invoices.status', 'void')
-        .gte('created_at', props.activeShift.opened_at),
+        .gte('created_at', shift.opened_at),
       supabase
         .from('cashier_cash_movements')
         .select('movement_type, amount')
-        .eq('shift_id', props.activeShift.id),
+        .eq('shift_id', shift.id)
+        .eq('branch_id', branch),
     ])
 
+    if (seq !== summarySeq) return
     if (payRes.error) throw payRes.error
 
     let cSales = 0
@@ -131,23 +170,31 @@ const loadShiftSummary = async () => {
     cashInTotal.value = cIn
     cashOutTotal.value = cOut
     txCount.value = (payRes.data ?? []).length
-    actualCash.value = Number(props.activeShift.opening_cash || 0) + cSales + cIn - cOut
+    actualCash.value = Number(shift.opening_cash || 0) + cSales + cIn - cOut
   } catch (err: any) {
+    if (seq !== summarySeq) return
     emit('error', err.message || 'Gagal memuat ringkasan shift')
   } finally {
-    loadingSummary.value = false
+    if (seq === summarySeq) loadingSummary.value = false
   }
 }
 
 watch(
-  () => [props.open, props.activeShift?.id],
+  () => [props.open, props.activeShift?.id, props.activeShift?.branch_id, activeBranchId.value],
   () => {
-    if (!props.open) return
+    if (!props.open) {
+      summarySeq++
+      loadingSummary.value = false
+      return
+    }
     notes.value = ''
     movementLoadError.value = ''
     if (props.activeShift) {
       loadShiftSummary()
     } else {
+      summarySeq++
+      loadingSummary.value = false
+      resetSummary()
       openedBy.value = 'Kasir'
       openingCash.value = 0
     }
@@ -156,11 +203,13 @@ watch(
 )
 
 const handleOpenShift = async () => {
+  const branch = activeBranchId.value
   saving.value = true
   try {
     const { data, error } = await supabase
       .from('cashier_shifts')
       .insert({
+        branch_id: branch,
         opened_by: openedBy.value.trim() || 'Kasir',
         opening_cash: Math.max(0, Number(openingCash.value || 0)),
         status: 'open',
@@ -178,7 +227,9 @@ const handleOpenShift = async () => {
 }
 
 const handleCloseShift = async () => {
-  if (!props.activeShift) return
+  const shift = props.activeShift
+  if (!shift) return
+  const branch = shift.branch_id || activeBranchId.value
   saving.value = true
   try {
     const { error } = await supabase
@@ -191,7 +242,8 @@ const handleCloseShift = async () => {
         closed_at: new Date().toISOString(),
         notes: notes.value.trim() || null,
       })
-      .eq('id', props.activeShift.id)
+      .eq('id', shift.id)
+      .eq('branch_id', branch)
     if (error) throw error
     emit('updated', null)
     emit('close')
@@ -209,6 +261,7 @@ const handleCloseShift = async () => {
       <CardHeader class="flex flex-row items-center justify-between pb-3 border-b border-border">
         <CardTitle class="text-base">
           {{ activeShift ? 'Tutup Shift Kasir' : 'Buka Shift Kasir' }}
+          <span class="text-xs font-normal text-muted-foreground">— {{ shiftBranchLabel }}</span>
         </CardTitle>
         <button type="button" @click="emit('close')"><X class="h-4 w-4" /></button>
       </CardHeader>
@@ -232,6 +285,13 @@ const handleCloseShift = async () => {
 
         <!-- Form Tutup Shift -->
         <form v-else @submit.prevent="handleCloseShift" class="space-y-4">
+          <div
+            v-if="isBranchMismatch"
+            class="rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400 px-3 py-2 text-[11px]"
+          >
+            Shift ini tercatat pada outlet {{ shiftBranchLabel }}, berbeda dari outlet aktif ({{ activeBranch.name }}). Rekap dan penutupan tetap mengunci ke outlet shift.
+          </div>
+
           <div v-if="loadingSummary" class="text-xs text-muted-foreground py-4 text-center">
             Menghitung rekap shift...
           </div>
@@ -244,6 +304,10 @@ const handleCloseShift = async () => {
             </div>
 
             <div class="rounded-md bg-muted/60 p-3 space-y-1.5 text-xs">
+              <div class="flex justify-between">
+                <span class="text-muted-foreground">Outlet</span>
+                <span class="font-medium">{{ shiftBranchLabel }}</span>
+              </div>
               <div class="flex justify-between">
                 <span class="text-muted-foreground">Kasir</span>
                 <span class="font-medium">{{ activeShift.opened_by }}</span>
