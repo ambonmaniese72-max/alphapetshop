@@ -1,4 +1,5 @@
 import type { CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
+import { getBranchReceiptHeader } from '@/lib/branchReceipt'
 
 const PRINT_ROOT_ID = 'alpha-thermal-print-root'
 const PRINT_STYLE_ID = 'alpha-thermal-print-style'
@@ -86,6 +87,7 @@ export function useThermalPrint() {
       document.body.appendChild(root)
     }
 
+    const header = getBranchReceiptHeader(invoice.branch_id)
     const invNo = `INV-${invoice.id.slice(0, 8).toUpperCase()}`
     const paidAt = new Date(invoice.paid_at).toLocaleString('id-ID', {
       day: '2-digit',
@@ -183,9 +185,9 @@ export function useThermalPrint() {
 
     root.innerHTML = `
       <div class="tp-center">
-        <div class="tp-title">ALPHA PETSHOP</div>
-        <div>Jl. Raya Dukuh Kupang Barat 21</div>
-        <div>WA 0851-7231-5621</div>
+        <div class="tp-title">${escapeHtml(header.title)}</div>
+        <div>${escapeHtml(header.addressLine)}</div>
+        ${header.phoneLine ? `<div>${escapeHtml(header.phoneLine)}</div>` : ''}
         ${headerBadge}
       </div>
 

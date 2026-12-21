@@ -1,4 +1,5 @@
-﻿import type { CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
+import type { CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
+import { getBranchReceiptHeader } from '@/lib/branchReceipt'
 
 const formatIDR = (val: number) =>
   new Intl.NumberFormat('id-ID', {
@@ -9,6 +10,7 @@ const formatIDR = (val: number) =>
 
 export function useReceiptImage() {
   const renderReceiptCanvas = (invoice: CompletedInvoice): HTMLCanvasElement => {
+    const header = getBranchReceiptHeader(invoice.branch_id)
     const width = 460
     const padding = 28
     const lineHeight = 22
@@ -37,12 +39,12 @@ export function useReceiptImage() {
     ctx.fillStyle = '#0f172a'
     ctx.font = 'bold 18px system-ui, -apple-system, sans-serif'
     ctx.textAlign = 'center'
-    ctx.fillText('ALPHA PETSHOP', width / 2, y)
+    ctx.fillText(header.title, width / 2, y)
     y += 18
 
     ctx.fillStyle = '#64748b'
     ctx.font = '12px system-ui, -apple-system, sans-serif'
-    ctx.fillText('Dukuh Kupang Barat • Surabaya', width / 2, y)
+    ctx.fillText(header.addressLine, width / 2, y)
     y += 22
 
     // Garis pemisah putus-putus
@@ -154,10 +156,11 @@ export function useReceiptImage() {
   }
 
   const shareReceiptImageToWhatsApp = async (invoice: CompletedInvoice): Promise<'shared' | 'copied'> => {
+    const header = getBranchReceiptHeader(invoice.branch_id)
     const blob = await getReceiptBlob(invoice)
     const fileName = `INV-${invoice.id.slice(0, 8).toUpperCase()}.png`
     const file = new File([blob], fileName, { type: 'image/png' })
-    const caption = `Struk pembayaran Alpha Petshop (${fileName}) - Total ${formatIDR(invoice.total)}. Terima kasih!`
+    const caption = `Struk pembayaran ${header.name} (${fileName}) - Total ${formatIDR(invoice.total)}. Terima kasih!`
 
     // HP / Browser yang mendukung share file langsung ke WhatsApp
     if (navigator.canShare && navigator.canShare({ files: [file] })) {

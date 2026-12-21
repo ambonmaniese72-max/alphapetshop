@@ -1,0 +1,43 @@
+import { BRANCH_OPTIONS, type BranchId } from '@/types/commission'
+import { useActiveBranch } from '@/composables/useActiveBranch'
+
+export interface BranchReceiptHeader {
+  id: BranchId
+  name: string
+  title: string
+  addressLine: string
+  phoneLine: string
+}
+
+const BRANCH_RECEIPT_META: Record<BranchId, Omit<BranchReceiptHeader, 'id'>> = {
+  alpha: {
+    name: 'Alpha Petshop',
+    title: 'ALPHA PETSHOP',
+    addressLine: 'Jl. Raya Dukuh Kupang Barat 21, Surabaya',
+    phoneLine: 'WA 0851-7231-5621',
+  },
+  'pawfect-km': {
+    name: 'Pawfect Kampung Malang',
+    title: 'PAWFECT KAMPUNG MALANG',
+    addressLine: 'Surabaya',
+    phoneLine: '',
+  },
+  'pawfect-bu': {
+    name: 'Pawfect Banyu Urip',
+    title: 'PAWFECT BANYU URIP',
+    addressLine: 'Surabaya',
+    phoneLine: '',
+  },
+}
+
+export const getBranchReceiptHeader = (branchId?: string | null): BranchReceiptHeader => {
+  const { activeBranchId } = useActiveBranch()
+  const resolvedId = (
+    BRANCH_OPTIONS.some((b) => b.id === branchId) ? branchId : activeBranchId.value
+  ) as BranchId
+  const meta = BRANCH_RECEIPT_META[resolvedId] ?? BRANCH_RECEIPT_META.alpha
+  return {
+    id: resolvedId,
+    ...meta,
+  }
+}

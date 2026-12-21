@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import type { CartItem } from '@/types/database'
+import { getBranchReceiptHeader } from '@/lib/branchReceipt'
 import { useReceiptPdf, type ReceiptData } from '@/composables/useReceiptPdf'
 import { useReceiptImage } from '@/composables/useReceiptImage'
 import { useThermalPrint } from '@/composables/useThermalPrint'
@@ -11,6 +12,7 @@ import { CheckCircle2, Printer, FileDown, MessageCircle, ImageDown, Share2 } fro
 
 export interface CompletedInvoice {
   id: string
+  branch_id?: string
   customer_name: string
   customer_phone?: string
   items: CartItem[]
@@ -43,6 +45,8 @@ const { downloadReceiptImage, shareReceiptImageToWhatsApp } = useReceiptImage()
 const { printThermal58mm } = useThermalPrint()
 const notice = ref('')
 const noticeType = ref<'info' | 'error'>('info')
+
+const receiptHeader = computed(() => getBranchReceiptHeader(props.invoice?.branch_id))
 
 const showNotice = (msg: string, type: 'info' | 'error' = 'info', duration = 3000) => {
   notice.value = msg
@@ -83,6 +87,7 @@ const normalizeWaPhone = (phone?: string) => {
 }
 
 const toReceiptData = (inv: CompletedInvoice): ReceiptData => ({
+  branchId: inv.branch_id,
   invoiceNumber: `INV-${inv.id.slice(0, 8).toUpperCase()}`,
   date: new Date(inv.paid_at).toLocaleString('id-ID'),
   customerName: inv.customer_name,
@@ -102,12 +107,13 @@ const toReceiptData = (inv: CompletedInvoice): ReceiptData => ({
 })
 
 const buildDpWhatsAppUrl = (inv: CompletedInvoice) => {
+  const header = getBranchReceiptHeader(inv.branch_id)
   const invNo = `INV-${inv.id.slice(0, 8).toUpperCase()}`
   const dateStr = new Date(inv.paid_at).toLocaleString('id-ID')
   const title = isDeposit.value ? 'STRUK DP / DEPOSIT' : 'STRUK PELUNASAN'
   const lines = [
-    `*ALPHA PET SHOP*`,
-    `Jl. Raya Dukuh Kupang Barat 21, Surabaya`,
+    `*${header.title}*`,
+    header.addressLine,
     `--------------------------------`,
     `*${title}*`,
     `No. Nota: ${invNo}`,
@@ -132,7 +138,7 @@ const buildDpWhatsAppUrl = (inv: CompletedInvoice) => {
     `--------------------------------`,
     isDeposit.value
       ? `Simpan pesan ini sebagai bukti DP untuk pelunasan.`
-      : `Terima kasih telah berkunjung ke Alpha Pet Shop.`,
+      : `Terima kasih telah berkunjung ke ${header.name}.`,
   ]
   const waPhone = normalizeWaPhone(inv.customer_phone)
   const text = encodeURIComponent(lines.join('\n'))
@@ -192,8 +198,8 @@ const printReceipt = () => {
         <div class="flex justify-center mb-1 print:hidden">
           <CheckCircle2 class="h-8 w-8" :class="isDeposit ? 'text-amber-500' : 'text-primary'" />
         </div>
-        <CardTitle class="text-base font-bold">ALPHA PET SHOP</CardTitle>
-        <p class="text-xs text-muted-foreground">Jl. Raya Dukuh Kupang Barat 21, Surabaya</p>
+        <CardTitle class="text-base font-bold">{{ receiptHeader.title }}</CardTitle>
+        <p class="text-xs text-muted-foreground">{{ receiptHeader.addressLine }}</p>
         <div class="flex items-center justify-center gap-2 pt-0.5">
           <p class="text-[11px] text-muted-foreground font-mono">INV-{{ invoice.id.slice(0, 8).toUpperCase() }}</p>
           <Badge
@@ -302,7 +308,7 @@ const printReceipt = () => {
         </p>
 
         <p class="text-center text-[11px] text-muted-foreground pt-1">
-          {{ isDeposit ? 'Simpan struk ini sebagai bukti DP untuk pelunasan.' : 'Thank you for visiting Alpha Pet Shop.' }}
+          {{ isDeposit ? 'Simpan struk ini sebagai bukti DP untuk pelunasan.' : `Thank you for visiting ${receiptHeader.name}.` }}
         </p>
 
         <p

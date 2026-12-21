@@ -1,5 +1,6 @@
-﻿import jsPDF from 'jspdf';
+import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { getBranchReceiptHeader } from '@/lib/branchReceipt';
 
 export interface ReceiptItem {
   name: string;
@@ -11,6 +12,7 @@ export interface ReceiptItem {
 }
 
 export interface ReceiptData {
+  branchId?: string;
   invoiceNumber: string;
   date: string;
   customerName: string;
@@ -32,6 +34,7 @@ const formatRupiah = (value: number): string => {
 
 export function useReceiptPdf() {
   const downloadInvoicePdf = (data: ReceiptData) => {
+    const header = getBranchReceiptHeader(data.branchId);
     const doc = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',
@@ -43,12 +46,12 @@ export function useReceiptPdf() {
     // Header (Monochrome clean style)
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(14);
-    doc.text('ALPHA PET SHOP SURABAYA', 14, 16);
+    doc.text(header.title, 14, 16);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(80);
-    doc.text('Dukuh Kupang Barat, Surabaya', 14, 21);
+    doc.text(header.addressLine, 14, 21);
 
     doc.setDrawColor(20);
     doc.setLineWidth(0.4);
@@ -146,11 +149,12 @@ export function useReceiptPdf() {
   };
 
   const buildWhatsAppUrl = (data: ReceiptData): string => {
+    const header = getBranchReceiptHeader(data.branchId);
     const rawPhone = (data.customerPhone || '').replace(/\D/g, '');
     const phone = rawPhone.startsWith('0') ? `62${rawPhone.slice(1)}` : rawPhone;
 
     const lines = [
-      '*ALPHA PET SHOP SURABAYA*',
+      `*${header.title}*`,
       `Invoice: ${data.invoiceNumber}`,
       `Tanggal: ${data.date}`,
       `Pelanggan: ${data.customerName}`,
