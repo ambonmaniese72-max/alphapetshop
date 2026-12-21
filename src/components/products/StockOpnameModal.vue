@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { supabase } from '@/lib/supabase'
+import { useActiveBranch } from '@/composables/useActiveBranch'
 import type { RetailProduct, ClinicMedicine } from '@/types/database'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -24,6 +25,8 @@ const emit = defineEmits<{
   (e: 'saved', msg: string): void
   (e: 'error', msg: string): void
 }>()
+
+const { activeBranchId, activeBranch } = useActiveBranch()
 
 const saving = ref(false)
 const physicalStock = ref(0)
@@ -76,6 +79,7 @@ const submitOpname = async () => {
       p_movement_type: movementType.value,
       p_reference_note: note.value.trim() || null,
       p_created_by: operatorName.value.trim() || 'staff',
+      p_branch_id: activeBranchId.value,
     })
     if (error) throw error
 
@@ -92,8 +96,11 @@ const submitOpname = async () => {
 <template>
   <div v-if="open && item" class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
     <Card class="w-full max-w-sm bg-background border-border">
-      <CardHeader class="flex flex-row items-center justify-between pb-3">
-        <CardTitle class="text-base">Penyesuaian Stok Cepat</CardTitle>
+      <CardHeader class="flex flex-row items-start justify-between pb-3">
+        <div>
+          <CardTitle class="text-base">Penyesuaian Stok Cepat</CardTitle>
+          <p class="text-[11px] text-muted-foreground mt-0.5">Outlet: {{ activeBranch.name }}</p>
+        </div>
         <button type="button" @click="emit('close')"><X class="h-4 w-4" /></button>
       </CardHeader>
       <CardContent>

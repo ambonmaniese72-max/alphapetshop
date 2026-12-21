@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import * as XLSX from 'xlsx'
 import { supabase } from '@/lib/supabase'
+import { useActiveBranch } from '@/composables/useActiveBranch'
 import type { RetailProduct, ClinicMedicine } from '@/types/database'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -65,6 +66,8 @@ const emit = defineEmits<{
   (e: 'error', msg: string): void
 }>()
 
+const { activeBranchId, activeBranch } = useActiveBranch()
+
 const subTab = ref<'sessions' | 'movements'>('sessions')
 const loading = ref(false)
 const sessions = ref<SessionRow[]>([])
@@ -72,6 +75,7 @@ const movements = ref<MovementRow[]>([])
 const expandedId = ref<string | null>(null)
 const itemsCache = ref<Record<string, SessionItemRow[]>>({})
 const loadingItemsId = ref<string | null>(null)
+let fetchSeq = 0
 
 const itemLookup = computed(() => {
   const map = new Map<string, { name: string; unit: string }>()
@@ -102,41 +106,50 @@ const formatDateTime = (iso: string | null) =>
     : '-'
 
 const fetchHistory = async () => {
+  const seq = ++fetchSeq
+  const branch = activeBranchId.value
   loading.value = true
   try {
     const [sRes, mRes] = await Promise.all([
       supabase
         .from('stock_opname_sessions')
         .select('*')
+        .eq('branch_id', branch)
         .order('created_at', { ascending: false })
         .limit(50),
       supabase
         .from('stock_movements')
         .select('*')
+        .eq('branch_id', branch)
         .order('created_at', { ascending: false })
         .limit(100),
     ])
+    if (seq !== fetchSeq) return
     if (sRes.error) throw sRes.error
     if (mRes.error) throw mRes.error
     sessions.value = (sRes.data ?? []) as SessionRow[]
     movements.value = (mRes.data ?? []) as MovementRow[]
   } catch (err: any) {
+    if (seq !== fetchSeq) return
     emit('error', err.message || 'Gagal memuat riwayat opname.')
   } finally {
-    loading.value = false
+    if (seq === fetchSeq) loading.value = false
   }
 }
 
 const loadSessionItems = async (sessionId: string) => {
   if (itemsCache.value[sessionId]) return itemsCache.value[sessionId]
+  const branch = activeBranchId.value
   loadingItemsId.value = sessionId
   try {
     const { data, error } = await supabase
       .from('stock_opname_items')
       .select('*')
       .eq('session_id', sessionId)
+      .eq('branch_id', branch)
       .order('item_name')
     if (error) throw error
+    if (branch !== activeBranchId.value) return []
     const rows = (data ?? []) as SessionItemRow[]
     itemsCache.value[sessionId] = rows
     return rows
@@ -144,7 +157,7 @@ const loadSessionItems = async (sessionId: string) => {
     emit('error', err.message || 'Gagal memuat detail item sesi.')
     return []
   } finally {
-    loadingItemsId.value = null
+    if (loadingItemsId.value === sessionId) loadingItemsId.value = null
   }
 }
 
@@ -160,6 +173,7 @@ const toggleExpand = async (sessionId: string) => {
 const exportSessionExcel = async (s: SessionRow) => {
   const rows = (await loadSessionItems(s.id)) ?? []
   const data = rows.map((r) => ({
+    Outlet: activeBranch.value.name,
     KodeSesi: s.session_code,
     Jenis: r.item_type === 'retail' ? 'Retail' : 'Obat Klinik',
     Barcode: r.barcode_snapshot || '',
@@ -174,13 +188,24 @@ const exportSessionExcel = async (s: SessionRow) => {
   const ws = XLSX.utils.json_to_sheet(data)
   const wb = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(wb, ws, 'Opname')
-  XLSX.writeFile(wb, `${s.session_code}.xlsx`)
+  XLSX.writeFile(wb, `${activeBranchId.value}-${s.session_code}.xlsx`)
 }
 
-watch(() => props.refreshKey, () => {
+watch(activeBranchId, () => {
+  expandedId.value = null
   itemsCache.value = {}
+  sessions.value = []
+  movements.value = []
   fetchHistory()
 })
+
+watch(
+  () => props.refreshKey,
+  () => {
+    itemsCache.value = {}
+    fetchHistory()
+  }
+)
 
 onMounted(fetchHistory)
 </script>
@@ -188,8 +213,11 @@ onMounted(fetchHistory)
 <template>
   <Card>
     <CardHeader class="pb-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-      <div class="flex items-center gap-2">
-        <CardTitle class="text-base">Riwayat & Audit Stok</CardTitle>
+      <div class="flex flex-wrap items-center gap-2">
+        <CardTitle class="text-base">
+          Riwayat & Audit Stok
+          <span class="text-xs font-normal text-muted-foreground">— {{ activeBranch.name }}</span>
+        </CardTitle>
         <div class="inline-flex rounded-md border border-border p-0.5 bg-muted/40">
           <button
             type="button"
@@ -211,17 +239,23 @@ onMounted(fetchHistory)
           </button>
         </div>
       </div>
-      <Button type="button" variant="outline" size="sm" class="gap-1.5 h-8 w-fit" :disabled="loading" @click="itemsCache = {}; fetchHistory()">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        class="gap-1.5 h-8 w-fit"
+        :disabled="loading"
+        @click="itemsCache = {}; fetchHistory()"
+      >
         <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
         <span>Muat Ulang</span>
       </Button>
     </CardHeader>
 
     <CardContent class="p-0 overflow-x-auto">
-      <!-- Daftar Sesi Opname -->
       <template v-if="subTab === 'sessions'">
         <div v-if="!loading && sessions.length === 0" class="p-8 text-center text-sm text-muted-foreground">
-          Belum ada riwayat sesi stock opname.
+          Belum ada riwayat sesi stock opname di {{ activeBranch.name }}.
         </div>
         <div v-else class="divide-y divide-border">
           <div v-for="s in sessions" :key="s.id">
@@ -266,7 +300,7 @@ onMounted(fetchHistory)
 
             <div v-if="expandedId === s.id" class="bg-muted/20 border-t border-border px-4 py-3">
               <div v-if="loadingItemsId === s.id" class="text-xs text-muted-foreground py-2">Memuat detail...</div>
-              <div v-else-if="!itemsCache[s.id] || itemsCache[s.id].length === 0" class="text-xs text-muted-foreground py-2">
+              <div v-else-if="!itemsCache[s.id]?.length" class="text-xs text-muted-foreground py-2">
                 Tidak ada item tercatat di sesi ini.
               </div>
               <table v-else class="w-full text-xs">
@@ -310,10 +344,9 @@ onMounted(fetchHistory)
         </div>
       </template>
 
-      <!-- Log Mutasi Stok (stock_movements) -->
       <template v-else>
         <div v-if="!loading && movements.length === 0" class="p-8 text-center text-sm text-muted-foreground">
-          Belum ada catatan mutasi stok.
+          Belum ada catatan mutasi stok di {{ activeBranch.name }}.
         </div>
         <table v-else class="w-full text-xs">
           <thead class="border-b border-border text-muted-foreground">
