@@ -1,5 +1,6 @@
 import type { CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
 import { getBranchReceiptHeader } from '@/lib/branchReceipt'
+import { isAndroidDevice, sendToRawBt } from '@/lib/escposReceipt'
 
 const PRINT_ROOT_ID = 'alpha-thermal-print-root'
 const PRINT_STYLE_ID = 'alpha-thermal-print-style'
@@ -45,6 +46,10 @@ const ensurePrintStyle = () => {
       }
       #${PRINT_ROOT_ID} {
         display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
         width: 58mm !important;
         max-width: 58mm !important;
         padding: 2mm 3mm 6mm !important;
@@ -77,7 +82,9 @@ const ensurePrintStyle = () => {
 }
 
 export function useThermalPrint() {
-  const printThermal58mm = (invoice: CompletedInvoice, cashierName = 'kasir') => {
+  if (typeof document !== 'undefined' && document.head) ensurePrintStyle()
+
+  const printBrowser58mm = (invoice: CompletedInvoice, cashierName = 'kasir') => {
     ensurePrintStyle()
 
     let root = document.getElementById(PRINT_ROOT_ID)
@@ -233,8 +240,17 @@ export function useThermalPrint() {
       </div>
     `
 
+    void root.offsetHeight
     window.print()
   }
 
-  return { printThermal58mm }
+  const printThermal58mm = (invoice: CompletedInvoice, cashierName = 'kasir') => {
+    if (isAndroidDevice()) {
+      sendToRawBt(invoice, cashierName)
+      return
+    }
+    printBrowser58mm(invoice, cashierName)
+  }
+
+  return { printThermal58mm, printBrowser58mm }
 }
