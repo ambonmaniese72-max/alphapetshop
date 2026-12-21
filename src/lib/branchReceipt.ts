@@ -31,10 +31,19 @@ const BRANCH_RECEIPT_META: Record<BranchId, Omit<BranchReceiptHeader, 'id'>> = {
 }
 
 export const getBranchReceiptHeader = (branchId?: string | null): BranchReceiptHeader => {
-  const { activeBranchId } = useActiveBranch()
-  const resolvedId = (
-    BRANCH_OPTIONS.some((b) => b.id === branchId) ? branchId : activeBranchId.value
-  ) as BranchId
+  let resolvedId: BranchId = 'alpha'
+  if (branchId && BRANCH_OPTIONS.some((b) => b.id === branchId)) {
+    resolvedId = branchId as BranchId
+  } else {
+    try {
+      const { activeBranchId } = useActiveBranch()
+      if (activeBranchId?.value && BRANCH_OPTIONS.some((b) => b.id === activeBranchId.value)) {
+        resolvedId = activeBranchId.value as BranchId
+      }
+    } catch {
+      resolvedId = 'alpha'
+    }
+  }
   const meta = BRANCH_RECEIPT_META[resolvedId] ?? BRANCH_RECEIPT_META.alpha
   return {
     id: resolvedId,

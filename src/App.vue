@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   LayoutDashboard,
   Stethoscope,
@@ -11,19 +11,27 @@ import {
   Languages,
   Menu,
   X,
+  LogOut,
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import BranchSwitcher from '@/components/layout/BranchSwitcher.vue'
 import SidebarNav from '@/components/layout/SidebarNav.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useActiveBranch } from '@/composables/useActiveBranch'
+import { useAuth } from '@/composables/useAuth'
 
 const route = useRoute()
+const router = useRouter()
 const { locale, toggleLocale, t } = useI18n()
 const { activeBranch } = useActiveBranch()
+const { profile, user, role, signOut } = useAuth()
 
 const isDark = ref(false)
 const isMobileMenuOpen = ref(false)
+
+const isLoginPage = computed(() => route.meta.guestOnly === true || route.path === '/login')
+const staffEmail = computed(() => profile.value?.email ?? user.value?.email ?? '-')
+const staffRole = computed(() => role.value ?? '-')
 
 watch(
   () => route.path,
@@ -37,6 +45,12 @@ const toggleTheme = () => {
   document.documentElement.classList.toggle('dark', isDark.value)
 }
 
+const handleSignOut = async () => {
+  isMobileMenuOpen.value = false
+  await signOut()
+  await router.replace('/login')
+}
+
 const mobileNav = computed(() => [
   { to: '/', label: 'Home', icon: LayoutDashboard },
   { to: '/medical', label: 'Medical', icon: Stethoscope },
@@ -46,7 +60,11 @@ const mobileNav = computed(() => [
 </script>
 
 <template>
-  <div class="min-h-screen bg-background text-foreground flex flex-col md:flex-row">
+  <div v-if="isLoginPage" class="min-h-screen bg-background text-foreground">
+    <RouterView />
+  </div>
+
+  <div v-else class="min-h-screen bg-background text-foreground flex flex-col md:flex-row">
     <!-- Mobile Top Header -->
     <header class="md:hidden sticky top-0 z-40 flex items-center justify-between gap-2 border-b border-border bg-background/95 backdrop-blur px-4 py-2.5">
       <div class="min-w-0 flex-1">
@@ -88,15 +106,32 @@ const mobileNav = computed(() => [
           <SidebarNav @navigate="isMobileMenuOpen = false" />
         </div>
 
-        <div class="flex gap-2 pt-4">
-          <Button variant="outline" size="sm" class="flex-1 justify-start gap-2" @click="toggleTheme">
-            <component :is="isDark ? Sun : Moon" class="h-4 w-4" />
-            <span>{{ isDark ? t.lightMode : t.darkMode }}</span>
-          </Button>
-          <Button variant="outline" size="sm" class="px-2.5 gap-1.5 font-semibold" @click="toggleLocale">
-            <Languages class="h-4 w-4" />
-            <span>{{ locale.toUpperCase() }}</span>
-          </Button>
+        <div class="space-y-2 pt-4 border-t border-border">
+          <div class="flex items-center justify-between gap-2 px-1">
+            <div class="min-w-0">
+              <p class="text-xs font-medium truncate">{{ staffEmail }}</p>
+              <p class="text-[11px] text-muted-foreground capitalize">{{ staffRole }}</p>
+            </div>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="h-8 px-2 gap-1.5 text-destructive hover:text-destructive shrink-0"
+              @click="handleSignOut"
+            >
+              <LogOut class="h-4 w-4" />
+              <span>Logout</span>
+            </Button>
+          </div>
+          <div class="flex gap-2">
+            <Button variant="outline" size="sm" class="flex-1 justify-start gap-2" @click="toggleTheme">
+              <component :is="isDark ? Sun : Moon" class="h-4 w-4" />
+              <span>{{ isDark ? t.lightMode : t.darkMode }}</span>
+            </Button>
+            <Button variant="outline" size="sm" class="px-2.5 gap-1.5 font-semibold" @click="toggleLocale">
+              <Languages class="h-4 w-4" />
+              <span>{{ locale.toUpperCase() }}</span>
+            </Button>
+          </div>
         </div>
       </aside>
     </div>
@@ -114,15 +149,32 @@ const mobileNav = computed(() => [
         <SidebarNav />
       </div>
 
-      <div class="flex gap-2">
-        <Button variant="outline" size="sm" class="flex-1 justify-start gap-2" @click="toggleTheme">
-          <component :is="isDark ? Sun : Moon" class="h-4 w-4" />
-          <span>{{ isDark ? t.lightMode : t.darkMode }}</span>
-        </Button>
-        <Button variant="outline" size="sm" class="px-2.5 gap-1.5 font-semibold" @click="toggleLocale">
-          <Languages class="h-4 w-4" />
-          <span>{{ locale.toUpperCase() }}</span>
-        </Button>
+      <div class="space-y-2 pt-4 border-t border-border">
+        <div class="flex items-center justify-between gap-2 px-1">
+          <div class="min-w-0">
+            <p class="text-xs font-medium truncate">{{ staffEmail }}</p>
+            <p class="text-[11px] text-muted-foreground capitalize">{{ staffRole }}</p>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-8 px-2 gap-1.5 text-destructive hover:text-destructive shrink-0"
+            @click="handleSignOut"
+          >
+            <LogOut class="h-4 w-4" />
+            <span>Logout</span>
+          </Button>
+        </div>
+        <div class="flex gap-2">
+          <Button variant="outline" size="sm" class="flex-1 justify-start gap-2" @click="toggleTheme">
+            <component :is="isDark ? Sun : Moon" class="h-4 w-4" />
+            <span>{{ isDark ? t.lightMode : t.darkMode }}</span>
+          </Button>
+          <Button variant="outline" size="sm" class="px-2.5 gap-1.5 font-semibold" @click="toggleLocale">
+            <Languages class="h-4 w-4" />
+            <span>{{ locale.toUpperCase() }}</span>
+          </Button>
+        </div>
       </div>
     </aside>
 

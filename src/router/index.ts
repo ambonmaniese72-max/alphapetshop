@@ -1,60 +1,109 @@
-﻿import { createRouter, createWebHistory } from 'vue-router'
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { useAuth } from '@/composables/useAuth'
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    requiresAuth?: boolean
+    guestOnly?: boolean
+    roles?: string[]
+  }
+}
+
+const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/LoginView.vue'),
+    meta: { guestOnly: true },
+  },
+  {
+    path: '/',
+    name: 'dashboard',
+    component: () => import('@/views/HomeView.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/clients',
+    name: 'clients',
+    component: () => import('@/views/ClientsView.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/medical',
+    name: 'medical',
+    component: () => import('@/views/MedicalView.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/billing',
+    redirect: '/billing/pos',
+    meta: { requiresAuth: true },
+    children: [
+      {
+        path: 'pos',
+        name: 'billing-pos',
+        component: () => import('@/views/billing/BillingPosView.vue'),
+      },
+      {
+        path: 'drafts',
+        name: 'billing-drafts',
+        component: () => import('@/views/billing/BillingDraftsView.vue'),
+      },
+      {
+        path: 'history',
+        name: 'billing-history',
+        component: () => import('@/views/billing/BillingHistoryView.vue'),
+      },
+    ],
+  },
+  {
+    path: '/products',
+    name: 'products',
+    component: () => import('@/views/ProductsView.vue'),
+    meta: { requiresAuth: true },
+  },
+  {
+    path: '/finance',
+    name: 'finance',
+    component: () => import('@/views/FinanceView.vue'),
+    meta: { requiresAuth: true, roles: ['admin', 'owner', 'manager'] },
+  },
+  {
+    path: '/employees',
+    name: 'employees',
+    component: () => import('@/views/management/EmployeesView.vue'),
+    meta: { requiresAuth: true, roles: ['admin', 'owner'] },
+  },
+]
 
 const router = createRouter({
   history: createWebHistory(),
-  routes: [
-    {
-      path: '/',
-      name: 'dashboard',
-      component: () => import('@/views/HomeView.vue'),
-    },
-    {
-      path: '/clients',
-      name: 'clients',
-      component: () => import('@/views/ClientsView.vue'),
-    },
-    {
-      path: '/medical',
-      name: 'medical',
-      component: () => import('@/views/MedicalView.vue'),
-    },
-    {
-      path: '/billing',
-      redirect: '/billing/pos',
-      children: [
-        {
-          path: 'pos',
-          name: 'billing-pos',
-          component: () => import('@/views/billing/BillingPosView.vue'),
-        },
-        {
-          path: 'drafts',
-          name: 'billing-drafts',
-          component: () => import('@/views/billing/BillingDraftsView.vue'),
-        },
-        {
-          path: 'history',
-          name: 'billing-history',
-          component: () => import('@/views/billing/BillingHistoryView.vue'),
-        },
-      ],
-    },
-    {
-      path: '/products',
-      name: 'products',
-      component: () => import('@/views/ProductsView.vue'),
-    },
-    {
-      path: '/finance',
-      name: 'finance',
-      component: () => import('@/views/FinanceView.vue'),
-    },
-    {
-      path: '/employees',
-      name: 'employees',
-      component: () => import('@/views/management/EmployeesView.vue'),
-    },
-  ],
+  routes,
+})
+
+router.beforeEach(async (to) => {
+  const { initAuth, isAuthenticated, isActiveStaff, hasRole } = useAuth()
+  await initAuth()
+
+  const loggedInStaff = isAuthenticated.value && isActiveStaff.value
+  const needsAuth = to.matched.some((record) => record.meta.requiresAuth)
+  const isGuestOnly = to.matched.some((record) => record.meta.guestOnly)
+
+  if (isGuestOnly && loggedInStaff) {
+    return { path: '/' }
+  }
+
+  if (needsAuth && !loggedInStaff) {
+    return to.fullPath === '/'
+      ? { path: '/login' }
+      : { path: '/login', query: { redirect: to.fullPath } }
+  }
+
+  if (needsAuth && !hasRole(to.meta.roles)) {
+    return { path: '/' }
+  }
+
+  return true
 })
 
 export default router
