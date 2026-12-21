@@ -1,3 +1,4 @@
+import { normalizeBarcode, isBarcodeMatch } from '@/utils/barcode'
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import { supabase } from '@/lib/supabase'
@@ -247,16 +248,37 @@ export function usePosBilling() {
     recalcCommission(item)
   }
 
+  const findCatalogMatchByCode = (
+    rawCode: string
+  ): { type: 'retail'; item: RetailProduct } | { type: 'medicine'; item: ClinicMedicine } | null => {
+    const lower = normalizeBarcode(rawCode)
+    if (!lower) return null
+
+    const retailExact = retailProducts.value.find((p) => normalizeBarcode((p as any).barcode) === lower)
+    if (retailExact) return { type: 'retail', item: retailExact }
+
+    const medExact = clinicMedicines.value.find((m) => normalizeBarcode((m as any).barcode) === lower)
+    if (medExact) return { type: 'medicine', item: medExact }
+
+    const retailNorm = retailProducts.value.find((p) => isBarcodeMatch((p as any).barcode, lower))
+    if (retailNorm) return { type: 'retail', item: retailNorm }
+
+    const medNorm = clinicMedicines.value.find((m) => isBarcodeMatch((m as any).barcode, lower))
+    if (medNorm) return { type: 'medicine', item: medNorm }
+
+    const retailSku = retailProducts.value.find((p) => p.sku && normalizeBarcode(p.sku) === lower)
+    if (retailSku) return { type: 'retail', item: retailSku }
+
+    return null
+  }
+
   const handleBarcodeDetected = (rawCode: string) => {
     const code = rawCode.trim()
     if (!code) return
-    const lower = code.toLowerCase()
+    const match = findCatalogMatchByCode(code)
 
-    const retailMatch =
-      retailProducts.value.find((p) => ((p as any).barcode ?? '').trim().toLowerCase() === lower) ??
-      retailProducts.value.find((p) => (p.sku ?? '').trim().toLowerCase() === lower && p.sku)
-
-    if (retailMatch) {
+    if (match?.type === 'retail') {
+      const retailMatch = match.item
       addToCart(
         {
           item_type: 'retail',
@@ -275,8 +297,8 @@ export function usePosBilling() {
       return
     }
 
-    const medMatch = clinicMedicines.value.find((m) => ((m as any).barcode ?? '').trim().toLowerCase() === lower)
-    if (medMatch) {
+    if (match?.type === 'medicine') {
+      const medMatch = match.item
       addToCart(
         {
           item_type: 'medicine',
@@ -302,15 +324,8 @@ export function usePosBilling() {
   }
 
   const handlePosSearchEnter = (rawQuery: string): boolean => {
-    const q = rawQuery.trim()
-    if (!q) return false
-    const lower = q.toLowerCase()
-    const exactExists =
-      retailProducts.value.some(
-        (p) => ((p as any).barcode ?? '').trim().toLowerCase() === lower || (p.sku ?? '').trim().toLowerCase() === lower
-      ) || clinicMedicines.value.some((m) => ((m as any).barcode ?? '').trim().toLowerCase() === lower)
-    if (!exactExists) return false
-    handleBarcodeDetected(q)
+    if (!findCatalogMatchByCode(rawQuery)) return false
+    handleBarcodeDetected(rawQuery)
     return true
   }
 
@@ -610,6 +625,7 @@ export function usePosBilling() {
           remSnapshot > 0 ? 'deposit' : prevPaid > 0 ? 'settlement' : 'full'
 
         completedInvoice.value = {
+          branch_id: branch,
           id: targetInvoiceId,
           customer_name: resolvedName,
           customer_phone: phoneSnapshot,

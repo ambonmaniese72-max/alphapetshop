@@ -1,3 +1,4 @@
+import { normalizeBarcode, isBarcodeMatch, barcodeMatchesQuery } from '@/utils/barcode'
 import { computed, ref, type Ref } from 'vue'
 import { supabase } from '@/lib/supabase'
 import { useActiveBranch } from '@/composables/useActiveBranch'
@@ -82,7 +83,7 @@ export function useStockOpnameSession(options: {
       .filter(
         (c) =>
           c.name.toLowerCase().includes(q) ||
-          (c.barcode ?? '').toLowerCase().includes(q) ||
+          barcodeMatchesQuery(c.barcode, q) ||
           (c.sku ?? '').toLowerCase().includes(q)
       )
       .slice(0, 6)
@@ -376,17 +377,17 @@ export function useStockOpnameSession(options: {
   }
 
   const findByCode = (rawCode: string): CatalogEntry | null => {
-    const code = rawCode.trim()
-    if (!code) return null
-    const lower = code.toLowerCase()
+    const lower = normalizeBarcode(rawCode)
+    if (!lower) return null
 
-    const byBarcode = catalogEntries.value.find(
-      (c) => (c.barcode ?? '').trim() === code || (c.barcode ?? '').trim().toLowerCase() === lower
-    )
-    if (byBarcode) return byBarcode
+    const byExactBarcode = catalogEntries.value.find((c) => normalizeBarcode(c.barcode) === lower)
+    if (byExactBarcode) return byExactBarcode
+
+    const byNormBarcode = catalogEntries.value.find((c) => isBarcodeMatch(c.barcode, lower))
+    if (byNormBarcode) return byNormBarcode
 
     const bySku = catalogEntries.value.find(
-      (c) => Boolean(c.sku) && (c.sku ?? '').trim().toLowerCase() === lower
+      (c) => Boolean(c.sku) && normalizeBarcode(c.sku) === lower
     )
     return bySku ?? null
   }
@@ -426,7 +427,9 @@ export function useStockOpnameSession(options: {
       await registerCatalogItem(first, false)
       return true
     }
-    unregisteredBarcode.value = q
+    if (suggestions.length === 0) {
+      unregisteredBarcode.value = q
+    }
     return false
   }
 

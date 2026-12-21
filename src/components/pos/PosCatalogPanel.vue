@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { barcodeMatchesQuery } from '@/utils/barcode'
 import { ref, computed, watch } from 'vue'
 import type { RetailProduct, ClinicMedicine, ServiceItem } from '@/types/database'
 import type { CatalogTab, PosCartItem } from '@/types/pos'
@@ -48,7 +49,7 @@ const filteredRetail = computed(() => {
         (p) =>
           p.name.toLowerCase().includes(q) ||
           (p.sku ?? '').toLowerCase().includes(q) ||
-          ((p as any).barcode ?? '').toLowerCase().includes(q)
+          barcodeMatchesQuery((p as any).barcode, q)
       )
     : props.retailProducts
 })
@@ -57,7 +58,7 @@ const filteredMedicines = computed(() => {
   const q = props.searchQuery.toLowerCase().trim()
   return q
     ? props.clinicMedicines.filter(
-        (m) => m.name.toLowerCase().includes(q) || ((m as any).barcode ?? '').toLowerCase().includes(q)
+        (m) => m.name.toLowerCase().includes(q) || barcodeMatchesQuery((m as any).barcode, q)
       )
     : props.clinicMedicines
 })

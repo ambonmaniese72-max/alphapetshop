@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { normalizeBarcode, isBarcodeMatch, barcodeMatchesQuery } from '@/utils/barcode'
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   ClipboardList,
   Download,
@@ -17,6 +19,8 @@ import ProductFormModal from '@/components/products/ProductFormModal.vue'
 import StockOpnameModal from '@/components/products/StockOpnameModal.vue'
 import StockOpnameSessionModal from '@/components/products/StockOpnameSessionModal.vue'
 import StockOpnameHistoryPanel from '@/components/products/StockOpnameHistoryPanel.vue'
+import OpnameBarcodeLinkAlert from '@/components/products/OpnameBarcodeLinkAlert.vue'
+import { opnameItemKey, type CatalogEntry } from '@/types/opname'
 import BarcodeScannerModal from '@/components/common/BarcodeScannerModal.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -28,9 +32,25 @@ type StockFilter = 'all' | 'low' | 'empty'
 
 const PAGE_SIZE = 30
 
+const VALID_TABS: TabKey[] = ['retail', 'medicine', 'service', 'history']
+const route = useRoute()
+const router = useRouter()
 const { activeBranchId, activeBranch } = useActiveBranch()
 
-const activeTab = ref<TabKey>('retail')
+const parseTab = (v: unknown): TabKey =>
+  typeof v === 'string' && VALID_TABS.includes(v as TabKey) ? (v as TabKey) : 'retail'
+const activeTab = ref<TabKey>(parseTab(route.query.tab))
+const setTab = (tab: TabKey) => {
+  activeTab.value = tab
+  if (route.query.tab !== tab) router.replace({ path: '/products', query: { ...route.query, tab } })
+}
+watch(() => route.query.tab, (v) => {
+  const parsed = parseTab(v)
+  if (activeTab.value !== parsed) activeTab.value = parsed
+})
+
+const unregisteredBarcode = ref<string | null>(null)
+const linkingBarcode = ref(false)
 const stockFilter = ref<StockFilter>('all')
 const searchQuery = ref('')
 const visibleCount = ref(PAGE_SIZE)
@@ -142,12 +162,11 @@ const matchesStock = (stock: number, minStock: number) => {
 const filteredRetail = computed(() => {
   const q = searchQuery.value.toLowerCase().trim()
   return retailProducts.value.filter((p) => {
-    const bc = ((p as any).barcode ?? '').toLowerCase()
     const okSearch =
       !q ||
       p.name.toLowerCase().includes(q) ||
       (p.sku ?? '').toLowerCase().includes(q) ||
-      bc.includes(q) ||
+      barcodeMatchesQuery((p as any).barcode, q) ||
       p.category.toLowerCase().includes(q)
     return okSearch && matchesStock(p.current_stock, p.min_stock)
   })
@@ -156,8 +175,7 @@ const filteredRetail = computed(() => {
 const filteredMedicines = computed(() => {
   const q = searchQuery.value.toLowerCase().trim()
   return clinicMedicines.value.filter((m) => {
-    const bc = ((m as any).barcode ?? '').toLowerCase()
-    const okSearch = !q || m.name.toLowerCase().includes(q) || bc.includes(q)
+    const okSearch = !q || m.name.toLowerCase().includes(q) || barcodeMatchesQuery((m as any).barcode, q)
     return okSearch && matchesStock(m.current_stock, m.min_stock)
   })
 })
@@ -195,7 +213,7 @@ const formActiveTab = computed<'retail' | 'medicine' | 'service'>(() =>
 
 const openCreate = () => {
   editingItem.value = null
-  if (activeTab.value === 'history') activeTab.value = 'retail'
+  if (activeTab.value === 'history') setTab('retail')
   showFormModal.value = true
 }
 
@@ -212,34 +230,84 @@ const openOpname = (item: RetailProduct | ClinicMedicine) => {
 const handleSearchBarcode = (rawCode: string) => {
   const code = rawCode.trim()
   if (!code) return
-  const lower = code.toLowerCase()
+  const lower = normalizeBarcode(code)
 
-  const retailMatch = retailProducts.value.find(
-    (p) =>
-      ((p as any).barcode ?? '').trim().toLowerCase() === lower ||
-      (p.sku ?? '').trim().toLowerCase() === lower
-  )
-  if (retailMatch) {
-    activeTab.value = 'retail'
+  const selectRetail = (item: (typeof retailProducts.value)[number]) => {
+    unregisteredBarcode.value = null
+    setTab('retail')
     stockFilter.value = 'all'
     searchQuery.value = code
-    showSuccess(`Ditemukan di Retail: ${retailMatch.name}`)
-    return
+    showSuccess(`Ditemukan di Retail: ${item.name}`)
   }
-
-  const medMatch = clinicMedicines.value.find(
-    (m) => ((m as any).barcode ?? '').trim().toLowerCase() === lower
-  )
-  if (medMatch) {
-    activeTab.value = 'medicine'
+  const selectMed = (item: (typeof clinicMedicines.value)[number]) => {
+    unregisteredBarcode.value = null
+    setTab('medicine')
     stockFilter.value = 'all'
     searchQuery.value = code
-    showSuccess(`Ditemukan di Obat Klinik: ${medMatch.name}`)
-    return
+    showSuccess(`Ditemukan di Obat Klinik: ${item.name}`)
   }
 
+  const retailExact = retailProducts.value.find((p) => normalizeBarcode((p as any).barcode) === lower)
+  if (retailExact) return selectRetail(retailExact)
+
+  const medExact = clinicMedicines.value.find((m) => normalizeBarcode((m as any).barcode) === lower)
+  if (medExact) return selectMed(medExact)
+
+  const retailNorm = retailProducts.value.find((p) => isBarcodeMatch((p as any).barcode, lower))
+  if (retailNorm) return selectRetail(retailNorm)
+
+  const medNorm = clinicMedicines.value.find((m) => isBarcodeMatch((m as any).barcode, lower))
+  if (medNorm) return selectMed(medNorm)
+
+  const retailSku = retailProducts.value.find((p) => p.sku && normalizeBarcode(p.sku) === lower)
+  if (retailSku) return selectRetail(retailSku)
+
+  unregisteredBarcode.value = code
   searchQuery.value = code
   errorMsg.value = `Barcode "${code}" belum terdaftar di produk maupun obat.`
+}
+
+const catalogEntries = computed<CatalogEntry[]>(() => [
+  ...retailProducts.value.map((p) => ({
+    item_type: 'retail' as const,
+    id: p.id, name: p.name, sku: p.sku ?? null,
+    barcode: (p as any).barcode ?? null, unit: p.unit,
+    current_stock: Number(p.current_stock || 0),
+  })),
+  ...clinicMedicines.value.map((m) => ({
+    item_type: 'medicine' as const,
+    id: m.id, name: m.name, sku: null,
+    barcode: (m as any).barcode ?? null, unit: m.base_unit,
+    current_stock: Number(m.current_stock || 0),
+  })),
+])
+
+const linkUnregisteredBarcode = async (targetKey: string) => {
+  const code = unregisteredBarcode.value?.trim()
+  if (!code || !targetKey) return
+  const entry = catalogEntries.value.find((c) => opnameItemKey(c.item_type, c.id) === targetKey)
+  if (!entry) return
+  const branch = activeBranchId.value
+  const table = entry.item_type === 'retail' ? 'retail_products' : 'clinic_medicines'
+  linkingBarcode.value = true
+  errorMsg.value = null
+  try {
+    const { error } = await supabase.from(table).update({ barcode: code }).eq('id', entry.id).eq('branch_id', branch)
+    if (error) throw error
+    if (branch !== activeBranchId.value) return
+    unregisteredBarcode.value = null
+    await fetchAll()
+    setTab(entry.item_type)
+    stockFilter.value = 'all'
+    searchQuery.value = code
+    showSuccess(`Barcode "${code}" ditautkan ke ${entry.name}.`)
+  } catch (err: any) {
+    errorMsg.value = err?.code === '23505'
+      ? 'Barcode sudah dipakai produk/obat lain di outlet ini.'
+      : err?.message || 'Gagal menautkan barcode.'
+  } finally {
+    linkingBarcode.value = false
+  }
 }
 
 const deleteItem = async (id: string) => {
@@ -281,6 +349,7 @@ watch(activeBranchId, () => {
   showOpnameModal.value = false
   showSessionModal.value = false
   showSearchScanner.value = false
+  unregisteredBarcode.value = null
   editingItem.value = null
   opnameItem.value = null
   hasDraftSession.value = false
@@ -398,7 +467,7 @@ onMounted(fetchAll)
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground'
             "
-            @click="activeTab = tab.key"
+            @click="setTab(tab.key)"
           >
             <History v-if="tab.key === 'history'" class="h-3.5 w-3.5" />
             <span>{{ tab.label }}</span>
@@ -442,6 +511,17 @@ onMounted(fetchAll)
         </Button>
       </div>
     </div>
+
+    <OpnameBarcodeLinkAlert
+      v-if="unregisteredBarcode && activeTab !== 'history'"
+      :barcode="unregisteredBarcode"
+      :candidates="catalogEntries"
+      :linking="linkingBarcode"
+      description="Pilih produk atau obat untuk menyimpan barcode ini sekali saja."
+      action-label="Tautkan Barcode"
+      @close="unregisteredBarcode = null"
+      @link="linkUnregisteredBarcode"
+    />
 
     <StockOpnameHistoryPanel
       v-if="activeTab === 'history'"
@@ -504,7 +584,7 @@ onMounted(fetchAll)
         (msg) => {
           showSuccess(msg)
           fetchAll()
-          activeTab = 'history'
+          setTab('history')
         }
       "
       @error="(m) => (errorMsg = m)"

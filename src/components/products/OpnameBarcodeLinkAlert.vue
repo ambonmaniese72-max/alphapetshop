@@ -5,11 +5,19 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { opnameItemKey, type CatalogEntry } from '@/types/opname'
 
-const props = defineProps<{
-  barcode: string
-  candidates: CatalogEntry[]
-  linking: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    barcode: string
+    candidates: CatalogEntry[]
+    linking: boolean
+    description?: string
+    actionLabel?: string
+  }>(),
+  {
+    description: 'Pilih produk yang sesuai untuk langsung menautkan barcode & memasukkannya ke hitungan.',
+    actionLabel: 'Tautkan & Hitung',
+  }
+)
 
 const emit = defineEmits<{
   (e: 'close'): void
@@ -53,7 +61,7 @@ const filteredCandidates = computed(() => {
           </span>
         </p>
         <p class="text-muted-foreground">
-          Pilih produk yang sesuai untuk langsung menautkan barcode &amp; memasukkannya ke hitungan.
+          {{ description }}
         </p>
       </div>
       <button type="button" @click="emit('close')">
@@ -88,7 +96,7 @@ const filteredCandidates = computed(() => {
         @click="emit('link', linkTargetKey)"
       >
         <Link2 class="h-3.5 w-3.5" />
-        <span>{{ linking ? 'Menautkan...' : 'Tautkan & Hitung' }}</span>
+        <span>{{ linking ? 'Menautkan...' : actionLabel }}</span>
       </Button>
     </div>
   </div>
