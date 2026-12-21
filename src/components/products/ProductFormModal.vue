@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { supabase } from '@/lib/supabase'
+import { useActiveBranch } from '@/composables/useActiveBranch'
 import type { RetailProduct, ClinicMedicine, ServiceItem } from '@/types/database'
 import BarcodeScannerModal from '@/components/common/BarcodeScannerModal.vue'
 import { Button } from '@/components/ui/button'
@@ -21,6 +22,8 @@ const emit = defineEmits<{
   (e: 'saved'): void
   (e: 'error', msg: string): void
 }>()
+
+const { activeBranchId, activeBranch } = useActiveBranch()
 
 const saving = ref(false)
 const showScanner = ref(false)
@@ -99,11 +102,24 @@ watch(
             unit_price: item.unit_price,
             expiry_date: item.expiry_date ?? '',
           }
-        : { barcode: '', name: '', base_unit: 'ml', current_stock: 0, min_stock: 0, unit_price: 0, expiry_date: '' }
+        : {
+            barcode: '',
+            name: '',
+            base_unit: 'ml',
+            current_stock: 0,
+            min_stock: 0,
+            unit_price: 0,
+            expiry_date: '',
+          }
     } else {
       const item = props.editingItem as ServiceItem | null
       serviceForm.value = item
-        ? { category: item.category, name: item.name, price: item.price, is_active: item.is_active }
+        ? {
+            category: item.category,
+            name: item.name,
+            price: item.price,
+            is_active: item.is_active,
+          }
         : { category: 'clinic', name: '', price: 0, is_active: true }
     }
   },
@@ -118,6 +134,7 @@ const onBarcodeDetected = (code: string) => {
 
 const saveItem = async () => {
   saving.value = true
+  const branch = activeBranchId.value
   try {
     const id = props.editingItem?.id
     if (props.activeTab === 'retail') {
@@ -129,8 +146,14 @@ const saveItem = async () => {
         min_stock: Math.round(Number(retailForm.value.min_stock || 0)),
       }
       const { error } = id
-        ? await supabase.from('retail_products').update(payload).eq('id', id)
-        : await supabase.from('retail_products').insert(payload)
+        ? await supabase
+            .from('retail_products')
+            .update(payload)
+            .eq('id', id)
+            .eq('branch_id', branch)
+        : await supabase
+            .from('retail_products')
+            .insert({ ...payload, branch_id: branch })
       if (error) throw error
     } else if (props.activeTab === 'medicine') {
       const payload = {
@@ -139,22 +162,41 @@ const saveItem = async () => {
         expiry_date: medicineForm.value.expiry_date || null,
       }
       const { error } = id
-        ? await supabase.from('clinic_medicines').update(payload).eq('id', id)
-        : await supabase.from('clinic_medicines').insert(payload)
+        ? await supabase
+            .from('clinic_medicines')
+            .update(payload)
+            .eq('id', id)
+            .eq('branch_id', branch)
+        : await supabase
+            .from('clinic_medicines')
+            .insert({ ...payload, branch_id: branch })
       if (error) throw error
     } else {
       const { error } = id
-        ? await supabase.from('services').update({ ...serviceForm.value }).eq('id', id)
-        : await supabase.from('services').insert({ ...serviceForm.value })
+        ? await supabase
+            .from('services')
+            .update({ ...serviceForm.value })
+            .eq('id', id)
+            .eq('branch_id', branch)
+        : await supabase
+            .from('services')
+            .insert({ ...serviceForm.value, branch_id: branch })
       if (error) throw error
     }
     emit('saved')
     emit('close')
   } catch (err: any) {
-    if (err?.code === '23505' || String(err?.message || '').includes('barcode_unique')) {
-      emit('error', 'Barcode tersebut sudah dipakai oleh produk/obat lain.')
+    const msg = String(err?.message || '')
+    if (err?.code === '23505') {
+      if (msg.includes('sku')) {
+        emit('error', 'SKU tersebut sudah dipakai oleh produk lain di outlet ini.')
+      } else if (msg.includes('barcode')) {
+        emit('error', 'Barcode tersebut sudah dipakai oleh produk/obat lain di outlet ini.')
+      } else {
+        emit('error', msg || 'Data duplikat terdeteksi di outlet ini.')
+      }
     } else {
-      emit('error', err.message || 'Gagal menyimpan data')
+      emit('error', msg || 'Gagal menyimpan data')
     }
   } finally {
     saving.value = false
@@ -165,11 +207,16 @@ const saveItem = async () => {
 <template>
   <div v-if="open" class="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
     <Card class="w-full max-w-md bg-background border-border max-h-[90vh] overflow-y-auto">
-      <CardHeader class="flex flex-row items-center justify-between pb-3">
-        <CardTitle class="text-base">
-          {{ editingItem ? 'Edit' : 'Tambah' }}
-          {{ activeTab === 'retail' ? 'Produk Retail' : activeTab === 'medicine' ? 'Obat Klinik' : 'Jasa / Service' }}
-        </CardTitle>
+      <CardHeader class="flex flex-row items-start justify-between pb-3">
+        <div>
+          <CardTitle class="text-base">
+            {{ editingItem ? 'Edit' : 'Tambah' }}
+            {{ activeTab === 'retail' ? 'Produk Retail' : activeTab === 'medicine' ? 'Obat Klinik' : 'Jasa / Service' }}
+          </CardTitle>
+          <p class="text-[11px] text-muted-foreground mt-0.5">
+            Outlet: {{ activeBranch.name }}
+          </p>
+        </div>
         <button type="button" @click="emit('close')"><X class="h-4 w-4" /></button>
       </CardHeader>
       <CardContent>
