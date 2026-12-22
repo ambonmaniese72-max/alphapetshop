@@ -146,7 +146,7 @@ const hasMore = computed(() => visibleCount.value < activeTotalCount.value)
           v-for="item in pagedMedicines"
           :key="item.id"
           type="button"
-          @click="emit('add-item', { item_type: 'medicine', reference_id: item.id, description: item.name, unit: item.base_unit, unit_price: item.unit_price }, 0.5)"
+          @click="emit('add-item', { item_type: 'medicine', reference_id: item.id, description: item.name, unit: item.base_unit, unit_price: item.unit_price }, 1)"
           class="text-left rounded-lg border border-border bg-card p-3 hover:border-primary/60 hover:bg-muted/50 transition-colors space-y-1.5"
         >
           <div class="h-7 w-7 rounded-md bg-secondary text-secondary-foreground flex items-center justify-center">

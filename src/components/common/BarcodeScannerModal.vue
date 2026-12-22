@@ -143,7 +143,6 @@ const resumeScan = () => {
   isPaused.value = false
   lastCode = ''
   lastCodeTime = 0
-  // Jeda singkat agar frame lama tidak langsung terbaca ulang
   lastAnyTime = Date.now() - 200
   emit('resume')
 
@@ -430,15 +429,15 @@ onBeforeUnmount(stopCamera)
     v-if="open"
     :class="
       fullscreen
-        ? 'fixed inset-0 z-[70] bg-black flex flex-col'
-        : 'fixed inset-0 z-[70] bg-black/70 flex items-center justify-center p-3 sm:p-4'
+        ? 'fixed inset-0 z-[70] bg-background flex flex-col'
+        : 'fixed inset-0 z-[70] bg-black/60 flex items-center justify-center p-3 sm:p-4'
     "
     @click.self="!fullscreen && emit('close')"
   >
     <div
       :class="
         fullscreen
-          ? 'w-full h-[100dvh] flex flex-col bg-black text-white overflow-hidden'
+          ? 'w-full h-[100dvh] flex flex-col bg-background text-foreground overflow-hidden'
           : 'w-full max-w-md bg-background text-foreground border border-border rounded-xl shadow-sm overflow-hidden max-h-[94vh] flex flex-col'
       "
     >
@@ -446,17 +445,18 @@ onBeforeUnmount(stopCamera)
       <div
         :class="
           fullscreen
-            ? 'flex items-center justify-between gap-3 px-4 py-3 bg-zinc-950/90 border-b border-white/10 shrink-0'
+            ? 'flex items-center justify-between gap-3 px-4 py-3 bg-background border-b border-border shrink-0'
             : 'flex flex-row items-center justify-between px-4 py-3 border-b border-border shrink-0'
         "
       >
         <div class="min-w-0">
-          <h3 class="text-base font-semibold flex items-center gap-2 leading-tight">
-            <ScanBarcode class="h-4 w-4 shrink-0" :class="fullscreen ? 'text-emerald-400' : 'text-primary'" />
+          <h3 class="text-base font-semibold flex items-center gap-2 leading-tight text-foreground">
+            <ScanBarcode class="h-4 w-4 shrink-0 text-primary" />
             <span class="truncate">{{ title }}</span>
           </h3>
-          <p class="text-[11px] mt-0.5 truncate" :class="fullscreen ? 'text-zinc-300' : 'text-muted-foreground'">
-            {{ isPaused ? 'Kamera dijeda — pilih Scan Lagi atau Bayar.' : hint }}
+          <p class="text-[11px] mt-0.5 truncate text-muted-foreground">
+            <template v-if="isPaused">Kamera dijeda — pilih Scan Lagi atau Bayar.</template>
+            <template v-else>{{ hint }}</template>
           </p>
         </div>
         <button
@@ -464,7 +464,7 @@ onBeforeUnmount(stopCamera)
           @click="emit('close')"
           :class="
             fullscreen
-              ? 'h-9 w-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white shrink-0'
+              ? 'h-9 w-9 rounded-full bg-muted hover:bg-muted/80 border border-border flex items-center justify-center text-foreground shrink-0'
               : 'p-1 text-muted-foreground hover:text-foreground shrink-0'
           "
           aria-label="Tutup scanner"
@@ -493,8 +493,8 @@ onBeforeUnmount(stopCamera)
             <div
               :class="
                 fullscreen
-                  ? 'w-[82%] max-w-sm h-[30%] rounded-xl border-2 border-emerald-400/95 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]'
-                  : 'w-[78%] h-[42%] rounded-lg border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.38)]'
+                  ? 'w-[82%] max-w-sm h-[30%] rounded-xl border-2 border-primary shadow-[0_0_0_9999px_rgba(0,0,0,0.42)]'
+                  : 'w-[78%] h-[42%] rounded-lg border-2 border-primary shadow-[0_0_0_9999px_rgba(0,0,0,0.38)]'
               "
             />
           </div>
@@ -502,17 +502,18 @@ onBeforeUnmount(stopCamera)
           <!-- Overlay indikator saat kamera freeze (pauseOnScan) -->
           <div
             v-if="pauseOnScan && isPaused"
-            class="pointer-events-none absolute inset-0 bg-black/45 flex items-center justify-center p-4"
+            class="pointer-events-none absolute inset-0 bg-black/40 flex items-center justify-center p-4"
           >
             <div
               class="rounded-full px-4 py-1.5 text-xs font-semibold tracking-wide shadow-lg border"
               :class="
                 statusType === 'error'
-                  ? 'bg-destructive/90 border-destructive/60 text-white'
-                  : 'bg-emerald-600/90 border-emerald-400/70 text-white'
+                  ? 'bg-destructive border-destructive-foreground/30 text-destructive-foreground'
+                  : 'bg-primary border-primary-foreground/30 text-primary-foreground'
               "
             >
-              {{ statusType === 'error' ? 'Barcode Belum Terdaftar' : 'Berhasil Terbaca • Kamera Dijeda' }}
+              <template v-if="statusType === 'error'">Barcode Belum Terdaftar</template>
+              <template v-else>Berhasil Terbaca • Kamera Dijeda</template>
             </div>
           </div>
 
@@ -548,7 +549,7 @@ onBeforeUnmount(stopCamera)
         <div
           :class="
             fullscreen
-              ? 'shrink-0 bg-zinc-950/95 border-t border-white/10 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2.5'
+              ? 'shrink-0 bg-background border-t border-border p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2.5'
               : 'space-y-3'
           "
         >
@@ -567,7 +568,7 @@ onBeforeUnmount(stopCamera)
                   ? 'border-destructive/40 bg-destructive/10 text-destructive'
                   : statusType === 'warning'
                     ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-primary/40 bg-primary/10 text-primary'
               "
             >
               {{ statusMessage }}
@@ -584,7 +585,6 @@ onBeforeUnmount(stopCamera)
                 variant="outline"
                 size="sm"
                 class="gap-1.5 flex-1"
-                :class="fullscreen ? 'bg-zinc-900 border-white/20 text-white hover:bg-zinc-800 hover:text-white' : ''"
                 @click="toggleTorch"
               >
                 <FlashlightOff v-if="torchOn" class="h-3.5 w-3.5" />
@@ -596,7 +596,6 @@ onBeforeUnmount(stopCamera)
                 variant="outline"
                 size="sm"
                 class="gap-1.5 flex-1"
-                :class="fullscreen ? 'bg-zinc-900 border-white/20 text-white hover:bg-zinc-800 hover:text-white' : ''"
                 :disabled="decodingPhoto"
                 @click="triggerPhotoInput"
               >
@@ -616,13 +615,9 @@ onBeforeUnmount(stopCamera)
             <!-- Input Manual / Bluetooth HID Scanner -->
             <form
               @submit.prevent="submitManual"
-              class="space-y-1.5 pt-2 border-t"
-              :class="fullscreen ? 'border-white/10' : 'border-border'"
+              class="space-y-1.5 pt-2 border-t border-border"
             >
-              <label
-                class="text-[11px] font-medium flex items-center gap-1.5"
-                :class="fullscreen ? 'text-zinc-300' : 'text-muted-foreground'"
-              >
+              <label class="text-[11px] font-medium flex items-center gap-1.5 text-muted-foreground">
                 <Keyboard class="h-3.5 w-3.5" />
                 <span>Input Manual / Scanner Bluetooth-USB (Enter)</span>
               </label>
@@ -631,7 +626,6 @@ onBeforeUnmount(stopCamera)
                   v-model="manualCode"
                   placeholder="Contoh: 8992761132018"
                   class="h-9 text-sm font-mono flex-1"
-                  :class="fullscreen ? 'bg-zinc-900 border-white/20 text-white placeholder:text-zinc-400' : ''"
                 />
                 <Button type="submit" size="sm" class="h-9 px-3">Pakai</Button>
               </div>

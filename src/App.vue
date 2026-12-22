@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -77,7 +77,7 @@ const mobileNav = computed(() => [
           <div class="flex items-center justify-between px-1">
             <div>
               <h2 class="text-base font-bold tracking-tight">{{ activeBranch.name }}</h2>
-              <p class="text-xs text-muted-foreground">Surabaya â€¢ Clinic & Retail</p>
+              <p class="text-xs text-muted-foreground">Surabaya &bull; Clinic & Retail</p>
             </div>
             <Button variant="ghost" size="icon" class="h-8 w-8" @click="isMobileMenuOpen = false">
               <X class="h-4 w-4" />
@@ -123,7 +123,7 @@ const mobileNav = computed(() => [
         <div class="px-2 space-y-2.5">
           <div>
             <h2 class="text-base font-bold tracking-tight">{{ activeBranch.name }}</h2>
-            <p class="text-xs text-muted-foreground">Surabaya â€¢ Clinic & Retail</p>
+            <p class="text-xs text-muted-foreground">Surabaya &bull; Clinic & Retail</p>
           </div>
           <BranchSwitcher />
         </div>

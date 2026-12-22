@@ -307,10 +307,10 @@ export function usePosBilling() {
           unit: medMatch.base_unit,
           unit_price: medMatch.unit_price,
         },
-        0.5
+        1
       )
       const inCart = cart.value.find((c) => c.item_type === 'medicine' && c.reference_id === medMatch.id)
-      const msg = `Ditambahkan: ${medMatch.name} (Qty ${inCart?.qty ?? 0.5} ${medMatch.base_unit})`
+      const msg = `Ditambahkan: ${medMatch.name} (Qty ${inCart?.qty ?? 1} ${medMatch.base_unit})`
       scanStatusType.value = 'success'
       scanStatusMsg.value = msg
       showSuccess(msg)

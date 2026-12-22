@@ -169,7 +169,7 @@ const onPosBarcodeDetected = (code: string) => {
       lastScannedKey.value = {
         item_type: changed.item_type,
         reference_id: changed.reference_id,
-        step: changed.item_type === 'medicine' ? 0.5 : 1,
+        step: 1,
       }
     } else {
       lastScannedKey.value = null
@@ -226,7 +226,7 @@ const goToCheckoutFromScanner = () => {
       <div>
         <h1 class="text-2xl font-semibold tracking-tight flex flex-wrap items-baseline gap-2">
           <span>Sales / Billing</span>
-          <span class="text-xs font-normal text-muted-foreground">â€” {{ activeBranch.name }}</span>
+          <span class="text-xs font-normal text-muted-foreground">— {{ activeBranch.name }}</span>
         </h1>
         <p class="text-sm text-muted-foreground">Walk-in retail checkout, DP/deposit reservasi, tagihan klinik & struk 58mm/WA.</p>
       </div>
@@ -463,7 +463,7 @@ const goToCheckoutFromScanner = () => {
       :fullscreen="true"
       :pause-on-scan="true"
       title="Scan Barcode Kasir (POS)"
-      hint="Arahkan ke barcode — otomatis jeda agar qty tidak dobel."
+      hint="Arahkan ke barcode - otomatis jeda agar qty tidak dobel."
       :status-message="scanStatusMsg"
       :status-type="scanStatusType"
       @close="closeScanner"
@@ -475,7 +475,7 @@ const goToCheckoutFromScanner = () => {
           v-if="cart.length > 0"
           type="button"
           @click="goToCheckoutFromScanner"
-          class="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2.5 flex items-center justify-between gap-2 text-sm font-semibold transition-colors"
+          class="w-full rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground px-3.5 py-2.5 flex items-center justify-between gap-2 text-sm font-semibold shadow-sm transition-colors"
         >
           <span class="flex items-center gap-2">
             <ShoppingBag class="h-4 w-4 shrink-0" />
@@ -483,7 +483,7 @@ const goToCheckoutFromScanner = () => {
           </span>
           <span class="flex items-center gap-2">
             <span>{{ formatIDR(cartTotal) }}</span>
-            <span class="rounded bg-white/20 px-2 py-0.5 text-xs">Bayar</span>
+            <span class="rounded bg-primary-foreground/20 px-2 py-0.5 text-xs">Bayar</span>
           </span>
         </button>
       </template>
@@ -493,44 +493,44 @@ const goToCheckoutFromScanner = () => {
           <!-- Item berhasil masuk keranjang -->
           <div
             v-if="lastScannedItem"
-            class="rounded-xl border border-emerald-500/40 bg-emerald-950/50 p-3 space-y-2.5"
+            class="rounded-xl border border-primary/30 bg-primary/5 p-3 space-y-2.5"
           >
             <div class="flex items-start justify-between gap-2">
               <div class="min-w-0 flex items-start gap-2">
-                <CheckCircle2 class="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                <CheckCircle2 class="h-4 w-4 text-primary shrink-0 mt-0.5" />
                 <div class="min-w-0">
-                  <p class="text-sm font-semibold text-white leading-snug break-words">
+                  <p class="text-sm font-semibold text-foreground leading-snug break-words">
                     {{ lastScannedItem.description }}
                   </p>
-                  <p class="text-xs text-emerald-300 mt-0.5">
+                  <p class="text-xs text-primary font-medium mt-0.5">
                     {{ formatIDR(lastScannedItem.unit_price) }} / {{ lastScannedItem.unit }}
                   </p>
                 </div>
               </div>
-              <span class="text-sm font-bold text-white whitespace-nowrap shrink-0">
+              <span class="text-sm font-bold text-foreground whitespace-nowrap shrink-0">
                 {{ formatIDR(lastScannedItem.subtotal) }}
               </span>
             </div>
 
-            <div class="flex items-center justify-between gap-3 pt-1 border-t border-white/10">
-              <span class="text-xs text-zinc-300">Jumlah di keranjang</span>
+            <div class="flex items-center justify-between gap-3 pt-2 border-t border-border">
+              <span class="text-xs text-muted-foreground">Jumlah di keranjang</span>
               <div class="flex items-center gap-2">
                 <button
                   type="button"
                   @click="adjustLastScannedQty(-1)"
-                  class="h-9 w-9 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/15 flex items-center justify-center text-white"
-                  :aria-label="lastScannedItem.qty <= (lastScannedKey?.step ?? 1) ? 'Hapus item' : 'Kurangi jumlah'"
+                  class="h-9 w-9 rounded-lg bg-background hover:bg-muted border border-border flex items-center justify-center text-foreground"
+                  :aria-label="lastScannedItem.qty <= 1 ? 'Hapus item' : 'Kurangi jumlah'"
                 >
-                  <Trash2 v-if="lastScannedItem.qty <= (lastScannedKey?.step ?? 1)" class="h-4 w-4 text-rose-400" />
+                  <Trash2 v-if="lastScannedItem.qty <= 1" class="h-4 w-4 text-destructive" />
                   <Minus v-else class="h-4 w-4" />
                 </button>
-                <span class="min-w-[3.25rem] text-center text-sm font-bold text-white tabular-nums">
+                <span class="min-w-[3.25rem] text-center text-sm font-bold text-foreground tabular-nums">
                   {{ lastScannedItem.qty }} {{ lastScannedItem.unit }}
                 </span>
                 <button
                   type="button"
                   @click="adjustLastScannedQty(1)"
-                  class="h-9 w-9 rounded-lg bg-emerald-600 hover:bg-emerald-500 flex items-center justify-center text-white"
+                  class="h-9 w-9 rounded-lg bg-primary hover:bg-primary/90 flex items-center justify-center text-primary-foreground"
                   aria-label="Tambah jumlah"
                 >
                   <Plus class="h-4 w-4" />
@@ -545,13 +545,13 @@ const goToCheckoutFromScanner = () => {
             class="rounded-xl border px-3 py-2.5 text-xs flex items-start gap-2"
             :class="
               scanStatusType === 'error'
-                ? 'border-destructive/50 bg-destructive/20 text-red-100'
-                : 'border-white/15 bg-zinc-900 text-zinc-200'
+                ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                : 'border-border bg-muted text-foreground'
             "
           >
             <AlertCircle
               v-if="scanStatusType === 'error'"
-              class="h-4 w-4 text-red-400 shrink-0 mt-0.5"
+              class="h-4 w-4 text-destructive shrink-0 mt-0.5"
             />
             <span class="break-words">
               {{ scanStatusType === 'error' ? scanStatusMsg : 'Item dihapus dari keranjang.' }}
@@ -561,10 +561,10 @@ const goToCheckoutFromScanner = () => {
           <!-- Ringkasan total keranjang -->
           <div
             v-if="cart.length > 0"
-            class="flex items-center justify-between text-xs text-zinc-300 px-1"
+            class="flex items-center justify-between text-xs text-muted-foreground px-1"
           >
             <span>Total Bill ({{ cart.length }} item • {{ totalCartQty }} qty)</span>
-            <span class="text-sm font-bold text-white">{{ formatIDR(cartTotal) }}</span>
+            <span class="text-sm font-bold text-foreground">{{ formatIDR(cartTotal) }}</span>
           </div>
 
           <!-- Tombol aksi cepat -->
@@ -572,7 +572,7 @@ const goToCheckoutFromScanner = () => {
             <Button
               type="button"
               variant="outline"
-              class="h-11 gap-1.5 bg-zinc-900 border-white/25 text-white hover:bg-zinc-800 hover:text-white font-semibold"
+              class="h-11 gap-1.5 border-primary/40 text-primary hover:bg-primary/10 hover:text-primary font-semibold"
               @click="resume"
             >
               <ScanBarcode class="h-4 w-4" />
@@ -582,7 +582,7 @@ const goToCheckoutFromScanner = () => {
             <Button
               v-if="cart.length > 0"
               type="button"
-              class="h-11 gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
+              class="h-11 gap-1.5 font-semibold"
               @click="goToCheckoutFromScanner"
             >
               <ReceiptText class="h-4 w-4" />
