@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { CatalogTab, OwnerRow, QuickOwnerPayload } from '@/types/pos'
 import { usePosBilling } from '@/composables/usePosBilling'
@@ -18,6 +18,7 @@ import { X, ReceiptText, Clock, Users, UserPlus, PawPrint } from 'lucide-vue-nex
 const catalogTab = ref<CatalogTab>('retail')
 const searchQuery = ref('')
 const showShiftModal = ref(false)
+const showMobileBill = ref(false)
 const showScannerModal = ref(false)
 const showCustomerModal = ref(false)
 const showQuickOwnerModal = ref(false)
@@ -142,7 +143,7 @@ const handleSaveQuickOwner = async (payload: QuickOwnerPayload) => {
       <div>
         <h1 class="text-2xl font-semibold tracking-tight flex flex-wrap items-baseline gap-2">
           <span>Sales / Billing</span>
-          <span class="text-xs font-normal text-muted-foreground">— {{ activeBranch.name }}</span>
+          <span class="text-xs font-normal text-muted-foreground">â€” {{ activeBranch.name }}</span>
         </h1>
         <p class="text-sm text-muted-foreground">Walk-in retail checkout, DP/deposit reservasi, tagihan klinik & struk 58mm/WA.</p>
       </div>
@@ -194,7 +195,16 @@ const handleSaveQuickOwner = async (payload: QuickOwnerPayload) => {
         @add-item="addToCart"
       />
 
-      <Card class="h-fit sticky top-6">
+      <div
+        v-if="showMobileBill"
+        class="lg:hidden fixed inset-0 z-50 bg-black/50"
+        @click="showMobileBill = false"
+      />
+      <Card
+        :class="showMobileBill
+          ? 'fixed inset-x-0 bottom-0 z-50 max-h-[88vh] overflow-y-auto rounded-t-2xl shadow-2xl lg:static lg:max-h-none lg:overflow-visible lg:rounded-lg lg:shadow-none lg:h-fit lg:sticky lg:top-6'
+          : 'hidden lg:block h-fit sticky top-6'"
+      >
         <CardHeader class="pb-3 border-b border-border flex flex-row items-center justify-between">
           <CardTitle class="text-base flex items-center gap-2">
             <ReceiptText class="h-4 w-4" />
@@ -202,7 +212,12 @@ const handleSaveQuickOwner = async (payload: QuickOwnerPayload) => {
               {{ activeDraftStatus === 'partial' ? 'Pelunasan DP' : activeDraftId ? 'Draft Invoice' : 'Current Bill' }}
             </span>
           </CardTitle>
-          <button v-if="activeDraftId || cart.length > 0" type="button" @click="resetCart" class="text-xs text-muted-foreground hover:text-foreground">Clear</button>
+          <div class="flex items-center gap-2">
+            <button v-if="activeDraftId || cart.length > 0" type="button" @click="resetCart" class="text-xs text-muted-foreground hover:text-foreground">Clear</button>
+            <button type="button" @click="showMobileBill = false" class="lg:hidden p-1 rounded-md text-muted-foreground hover:text-foreground" aria-label="Tutup bill">
+              <X class="h-4 w-4" />
+            </button>
+          </div>
         </CardHeader>
 
         <CardContent class="p-4 space-y-4">
@@ -313,6 +328,26 @@ const handleSaveQuickOwner = async (payload: QuickOwnerPayload) => {
           />
         </CardContent>
       </Card>
+    </div>
+
+    <div
+      v-if="cart.length > 0 && !showMobileBill"
+      class="lg:hidden print:hidden fixed bottom-16 inset-x-3 z-40"
+    >
+      <button
+        type="button"
+        @click="showMobileBill = true"
+        class="w-full rounded-xl bg-primary text-primary-foreground shadow-lg px-4 py-3 flex items-center justify-between gap-3"
+      >
+        <div class="flex items-center gap-2 text-left">
+          <ReceiptText class="h-4 w-4 shrink-0" />
+          <span class="text-sm font-semibold">{{ cart.length }} item di Bill</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="text-sm font-bold">{{ formatIDR(cartTotal) }}</span>
+          <span class="text-xs bg-primary-foreground/20 px-2 py-0.5 rounded-md">Lihat</span>
+        </div>
+      </button>
     </div>
 
     <PosCustomerModals

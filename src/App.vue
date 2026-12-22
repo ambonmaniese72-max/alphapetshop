@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -65,25 +65,6 @@ const mobileNav = computed(() => [
   </div>
 
   <div v-else class="min-h-screen bg-background text-foreground flex flex-col md:flex-row">
-    <!-- Mobile Top Header -->
-    <header class="md:hidden sticky top-0 z-40 flex items-center justify-between gap-2 border-b border-border bg-background/95 backdrop-blur px-4 py-2.5">
-      <div class="min-w-0 flex-1">
-        <h2 class="text-sm font-bold tracking-tight leading-tight truncate">{{ activeBranch.name }}</h2>
-        <BranchSwitcher compact />
-      </div>
-      <div class="flex items-center gap-1.5 shrink-0">
-        <Button variant="outline" size="icon" class="h-8 w-8" @click="toggleTheme">
-          <component :is="isDark ? Sun : Moon" class="h-4 w-4" />
-        </Button>
-        <Button variant="outline" size="sm" class="h-8 px-2 gap-1 text-xs font-semibold" @click="toggleLocale">
-          <Languages class="h-3.5 w-3.5" />
-          <span>{{ locale.toUpperCase() }}</span>
-        </Button>
-        <Button variant="outline" size="icon" class="h-8 w-8" @click="isMobileMenuOpen = true">
-          <Menu class="h-4 w-4" />
-        </Button>
-      </div>
-    </header>
 
     <!-- Mobile Drawer Overlay -->
     <div
@@ -96,7 +77,7 @@ const mobileNav = computed(() => [
           <div class="flex items-center justify-between px-1">
             <div>
               <h2 class="text-base font-bold tracking-tight">{{ activeBranch.name }}</h2>
-              <p class="text-xs text-muted-foreground">Surabaya • Clinic & Retail</p>
+              <p class="text-xs text-muted-foreground">Surabaya â€¢ Clinic & Retail</p>
             </div>
             <Button variant="ghost" size="icon" class="h-8 w-8" @click="isMobileMenuOpen = false">
               <X class="h-4 w-4" />
@@ -142,7 +123,7 @@ const mobileNav = computed(() => [
         <div class="px-2 space-y-2.5">
           <div>
             <h2 class="text-base font-bold tracking-tight">{{ activeBranch.name }}</h2>
-            <p class="text-xs text-muted-foreground">Surabaya • Clinic & Retail</p>
+            <p class="text-xs text-muted-foreground">Surabaya â€¢ Clinic & Retail</p>
           </div>
           <BranchSwitcher />
         </div>
