@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { CatalogTab, OwnerRow, QuickOwnerPayload } from '@/types/pos'
 import { usePosBilling } from '@/composables/usePosBilling'
@@ -118,6 +118,14 @@ const handleSelectOwner = (owner: OwnerRow) => {
 const handleSaveQuickOwner = async (payload: QuickOwnerPayload) => {
   const ok = await saveQuickOwner(payload)
   if (ok) showQuickOwnerModal.value = false
+}
+const onPosBarcodeDetected = (code: string) => {
+  handleBarcodeDetected(code)
+  if (scanStatusType.value === 'success') {
+    showMobileBill.value = true
+  } else if (scanStatusMsg.value) {
+    errorMsg.value = scanStatusMsg.value
+  }
 }
 </script>
 
@@ -376,13 +384,14 @@ const handleSaveQuickOwner = async (payload: QuickOwnerPayload) => {
     />
     <BarcodeScannerModal
       :open="showScannerModal"
-      :continuous="true"
+      :continuous="false"
+      :fullscreen="true"
       title="Scan Barcode Kasir (POS)"
-      hint="Scan kemasan untuk langsung memasukkan barang ke keranjang."
+      hint="Sekali scan langsung masuk ke bill / pembayaran."
       :status-message="scanStatusMsg"
       :status-type="scanStatusType"
       @close="showScannerModal = false"
-      @detected="handleBarcodeDetected"
+      @detected="onPosBarcodeDetected"
     />
   </div>
 </template>
