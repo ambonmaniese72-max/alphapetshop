@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import type { CatalogTab, OwnerRow, QuickOwnerPayload } from '@/types/pos'
 import { usePosBilling } from '@/composables/usePosBilling'
 import PosCatalogPanel from '@/components/pos/PosCatalogPanel.vue'
@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { X, ReceiptText, Clock, Users, UserPlus, PawPrint } from 'lucide-vue-next'
+import { X, ReceiptText, Clock, Users, UserPlus, PawPrint, Minus, Plus, CheckCircle2, AlertCircle, ScanBarcode, ShoppingBag, Trash2 } from 'lucide-vue-next'
 
 const catalogTab = ref<CatalogTab>('retail')
 const searchQuery = ref('')
@@ -91,6 +91,8 @@ const {
 } = usePosBilling()
 
 watch(activeBranchId, () => {
+  showScannerModal.value = false
+  lastScannedKey.value = null
   showCustomerModal.value = false
   showQuickOwnerModal.value = false
   showShiftModal.value = false
@@ -119,13 +121,86 @@ const handleSaveQuickOwner = async (payload: QuickOwnerPayload) => {
   const ok = await saveQuickOwner(payload)
   if (ok) showQuickOwnerModal.value = false
 }
+const lastScannedKey = ref<{ item_type: string; reference_id: string; step: number } | null>(null)
+
+const lastScannedIndex = computed(() => {
+  const target = lastScannedKey.value
+  if (!target) return -1
+  return cart.value.findIndex(
+    (c) => c.item_type === target.item_type && c.reference_id === target.reference_id
+  )
+})
+
+const lastScannedItem = computed(() => {
+  const idx = lastScannedIndex.value
+  return idx >= 0 ? cart.value[idx] : null
+})
+
+const totalCartQty = computed(() =>
+  Number(cart.value.reduce((sum, c) => sum + c.qty, 0).toFixed(2))
+)
+
+const adjustLastScannedQty = (direction: 1 | -1) => {
+  const idx = lastScannedIndex.value
+  const item = lastScannedItem.value
+  const target = lastScannedKey.value
+  if (idx < 0 || !item || !target) return
+  const nextQty = Number((item.qty + direction * target.step).toFixed(2))
+  updateQty(idx, nextQty)
+}
+
 const onPosBarcodeDetected = (code: string) => {
-  handleBarcodeDetected(code)
-  if (scanStatusType.value === 'success') {
-    showMobileBill.value = true
-  } else if (scanStatusMsg.value) {
-    errorMsg.value = scanStatusMsg.value
+  const prevQtyByKey = new Map<string, number>()
+  for (const item of cart.value) {
+    prevQtyByKey.set(`${item.item_type}:${item.reference_id}`, item.qty)
   }
+
+  handleBarcodeDetected(code)
+
+  if (scanStatusType.value === 'success') {
+    // Redam toast global agar tidak menumpuk di atas scanner / header Current Bill
+    successMsg.value = null
+    errorMsg.value = null
+    const changed = cart.value.find((item) => {
+      const prev = prevQtyByKey.get(`${item.item_type}:${item.reference_id}`)
+      return prev === undefined || item.qty !== prev
+    })
+    if (changed) {
+      lastScannedKey.value = {
+        item_type: changed.item_type,
+        reference_id: changed.reference_id,
+        step: changed.item_type === 'medicine' ? 0.5 : 1,
+      }
+    } else {
+      lastScannedKey.value = null
+    }
+  } else {
+    // Pesan error ditampilkan langsung di panel scanner yang sedang dijeda
+    errorMsg.value = null
+    lastScannedKey.value = null
+  }
+}
+
+const onScannerResume = () => {
+  lastScannedKey.value = null
+  scanStatusMsg.value = null
+  scanStatusType.value = null
+}
+
+const closeScanner = () => {
+  showScannerModal.value = false
+  lastScannedKey.value = null
+  scanStatusMsg.value = null
+  scanStatusType.value = null
+}
+
+const goToCheckoutFromScanner = () => {
+  showScannerModal.value = false
+  lastScannedKey.value = null
+  scanStatusMsg.value = null
+  scanStatusType.value = null
+  successMsg.value = null
+  showMobileBill.value = true
 }
 </script>
 
@@ -134,14 +209,14 @@ const onPosBarcodeDetected = (code: string) => {
     <!-- Toast Notifications -->
     <div
       v-if="errorMsg"
-      class="print:hidden fixed top-4 right-4 z-[60] max-w-sm rounded-lg border border-destructive/40 bg-destructive text-destructive-foreground px-4 py-3 text-sm shadow-lg flex items-start gap-3"
+      class="print:hidden fixed top-2 inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-[80] sm:max-w-sm rounded-lg border border-destructive/40 bg-destructive text-destructive-foreground px-3 py-2 sm:px-4 sm:py-3 text-xs sm:text-sm shadow-lg flex items-start gap-2.5"
     >
       <span class="flex-1 break-words">{{ errorMsg }}</span>
       <button type="button" @click="errorMsg = null" class="font-bold opacity-80 hover:opacity-100"><X class="h-4 w-4" /></button>
     </div>
     <div
       v-if="successMsg"
-      class="print:hidden fixed top-4 right-4 z-[60] max-w-sm rounded-lg border border-border bg-primary text-primary-foreground px-4 py-3 text-sm shadow-lg flex items-start gap-3"
+      class="print:hidden fixed top-2 inset-x-3 sm:inset-x-auto sm:top-4 sm:right-4 z-[80] sm:max-w-sm rounded-lg border border-border bg-primary text-primary-foreground px-3 py-2 sm:px-4 sm:py-3 text-xs sm:text-sm shadow-lg flex items-start gap-2.5"
     >
       <span class="flex-1 break-words">{{ successMsg }}</span>
       <button type="button" @click="successMsg = null" class="font-bold opacity-80 hover:opacity-100"><X class="h-4 w-4" /></button>
@@ -199,7 +274,7 @@ const onPosBarcodeDetected = (code: string) => {
         :services="services"
         :format-money="formatIDR"
         @search-enter="onSearchEnter"
-        @open-scanner="scanStatusMsg = null; showScannerModal = true"
+        @open-scanner="scanStatusMsg = null; scanStatusType = null; lastScannedKey = null; showScannerModal = true"
         @add-item="addToCart"
       />
 
@@ -210,7 +285,7 @@ const onPosBarcodeDetected = (code: string) => {
       />
       <Card
         :class="showMobileBill
-          ? 'fixed inset-x-0 bottom-0 z-50 max-h-[88vh] overflow-y-auto rounded-t-2xl shadow-2xl lg:static lg:max-h-none lg:overflow-visible lg:rounded-lg lg:shadow-none lg:h-fit lg:sticky lg:top-6'
+          ? 'fixed inset-x-0 bottom-0 z-50 max-h-[82dvh] overflow-y-auto rounded-t-2xl shadow-2xl lg:static lg:max-h-none lg:overflow-visible lg:rounded-lg lg:shadow-none lg:h-fit lg:sticky lg:top-6'
           : 'hidden lg:block h-fit sticky top-6'"
       >
         <CardHeader class="pb-3 border-b border-border flex flex-row items-center justify-between">
@@ -386,12 +461,136 @@ const onPosBarcodeDetected = (code: string) => {
       :open="showScannerModal"
       :continuous="false"
       :fullscreen="true"
+      :pause-on-scan="true"
       title="Scan Barcode Kasir (POS)"
-      hint="Sekali scan langsung masuk ke bill / pembayaran."
+      hint="Arahkan ke barcode — otomatis jeda agar qty tidak dobel."
       :status-message="scanStatusMsg"
       :status-type="scanStatusType"
-      @close="showScannerModal = false"
+      @close="closeScanner"
       @detected="onPosBarcodeDetected"
-    />
+      @resume="onScannerResume"
+    >
+      <template #live-footer>
+        <button
+          v-if="cart.length > 0"
+          type="button"
+          @click="goToCheckoutFromScanner"
+          class="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2.5 flex items-center justify-between gap-2 text-sm font-semibold transition-colors"
+        >
+          <span class="flex items-center gap-2">
+            <ShoppingBag class="h-4 w-4 shrink-0" />
+            <span>{{ cart.length }} item ({{ totalCartQty }} qty)</span>
+          </span>
+          <span class="flex items-center gap-2">
+            <span>{{ formatIDR(cartTotal) }}</span>
+            <span class="rounded bg-white/20 px-2 py-0.5 text-xs">Bayar</span>
+          </span>
+        </button>
+      </template>
+
+      <template #paused="{ resume }">
+        <div class="space-y-3">
+          <!-- Item berhasil masuk keranjang -->
+          <div
+            v-if="lastScannedItem"
+            class="rounded-xl border border-emerald-500/40 bg-emerald-950/50 p-3 space-y-2.5"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex items-start gap-2">
+                <CheckCircle2 class="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+                <div class="min-w-0">
+                  <p class="text-sm font-semibold text-white leading-snug break-words">
+                    {{ lastScannedItem.description }}
+                  </p>
+                  <p class="text-xs text-emerald-300 mt-0.5">
+                    {{ formatIDR(lastScannedItem.unit_price) }} / {{ lastScannedItem.unit }}
+                  </p>
+                </div>
+              </div>
+              <span class="text-sm font-bold text-white whitespace-nowrap shrink-0">
+                {{ formatIDR(lastScannedItem.subtotal) }}
+              </span>
+            </div>
+
+            <div class="flex items-center justify-between gap-3 pt-1 border-t border-white/10">
+              <span class="text-xs text-zinc-300">Jumlah di keranjang</span>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  @click="adjustLastScannedQty(-1)"
+                  class="h-9 w-9 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/15 flex items-center justify-center text-white"
+                  :aria-label="lastScannedItem.qty <= (lastScannedKey?.step ?? 1) ? 'Hapus item' : 'Kurangi jumlah'"
+                >
+                  <Trash2 v-if="lastScannedItem.qty <= (lastScannedKey?.step ?? 1)" class="h-4 w-4 text-rose-400" />
+                  <Minus v-else class="h-4 w-4" />
+                </button>
+                <span class="min-w-[3.25rem] text-center text-sm font-bold text-white tabular-nums">
+                  {{ lastScannedItem.qty }} {{ lastScannedItem.unit }}
+                </span>
+                <button
+                  type="button"
+                  @click="adjustLastScannedQty(1)"
+                  class="h-9 w-9 rounded-lg bg-emerald-600 hover:bg-emerald-500 flex items-center justify-center text-white"
+                  aria-label="Tambah jumlah"
+                >
+                  <Plus class="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Barcode belum terdaftar / item baru saja dihapus -->
+          <div
+            v-else
+            class="rounded-xl border px-3 py-2.5 text-xs flex items-start gap-2"
+            :class="
+              scanStatusType === 'error'
+                ? 'border-destructive/50 bg-destructive/20 text-red-100'
+                : 'border-white/15 bg-zinc-900 text-zinc-200'
+            "
+          >
+            <AlertCircle
+              v-if="scanStatusType === 'error'"
+              class="h-4 w-4 text-red-400 shrink-0 mt-0.5"
+            />
+            <span class="break-words">
+              {{ scanStatusType === 'error' ? scanStatusMsg : 'Item dihapus dari keranjang.' }}
+            </span>
+          </div>
+
+          <!-- Ringkasan total keranjang -->
+          <div
+            v-if="cart.length > 0"
+            class="flex items-center justify-between text-xs text-zinc-300 px-1"
+          >
+            <span>Total Bill ({{ cart.length }} item • {{ totalCartQty }} qty)</span>
+            <span class="text-sm font-bold text-white">{{ formatIDR(cartTotal) }}</span>
+          </div>
+
+          <!-- Tombol aksi cepat -->
+          <div class="grid gap-2" :class="cart.length > 0 ? 'grid-cols-2' : 'grid-cols-1'">
+            <Button
+              type="button"
+              variant="outline"
+              class="h-11 gap-1.5 bg-zinc-900 border-white/25 text-white hover:bg-zinc-800 hover:text-white font-semibold"
+              @click="resume"
+            >
+              <ScanBarcode class="h-4 w-4" />
+              <span>Scan Lagi</span>
+            </Button>
+
+            <Button
+              v-if="cart.length > 0"
+              type="button"
+              class="h-11 gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
+              @click="goToCheckoutFromScanner"
+            >
+              <ReceiptText class="h-4 w-4" />
+              <span>Bayar</span>
+            </Button>
+          </div>
+        </div>
+      </template>
+    </BarcodeScannerModal>
   </div>
 </template>

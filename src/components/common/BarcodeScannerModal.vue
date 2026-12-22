@@ -21,6 +21,7 @@ const props = withDefaults(
     hint?: string
     continuous?: boolean
     fullscreen?: boolean
+    pauseOnScan?: boolean
     statusMessage?: string | null
     statusType?: 'success' | 'warning' | 'error' | null
   }>(),
@@ -29,6 +30,7 @@ const props = withDefaults(
     hint: 'Arahkan barcode kemasan ke dalam bingkai atau ketik / pakai scanner Bluetooth.',
     continuous: true,
     fullscreen: false,
+    pauseOnScan: false,
     statusMessage: null,
     statusType: null,
   }
@@ -37,6 +39,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'detected', code: string): void
+  (e: 'resume'): void
 }>()
 
 const videoRef = ref<HTMLVideoElement | null>(null)
@@ -45,6 +48,7 @@ const manualCode = ref('')
 const cameraError = ref<string | null>(null)
 const starting = ref(false)
 const cameraActive = ref(false)
+const isPaused = ref(false)
 const engineLabel = ref<'native' | 'zxing' | null>(null)
 const torchSupported = ref(false)
 const torchOn = ref(false)
@@ -126,15 +130,41 @@ const stopCamera = () => {
   }
 }
 
+const pauseScanning = () => {
+  isPaused.value = true
+  try {
+    videoRef.value?.pause()
+  } catch {
+    // ignore
+  }
+}
+
+const resumeScan = () => {
+  isPaused.value = false
+  lastCode = ''
+  lastCodeTime = 0
+  // Jeda singkat agar frame lama tidak langsung terbaca ulang
+  lastAnyTime = Date.now() - 200
+  emit('resume')
+
+  if (mediaStream && videoTrack && videoTrack.readyState === 'live' && videoRef.value) {
+    videoRef.value.play().catch(() => {
+      startCamera()
+    })
+  } else {
+    startCamera()
+  }
+}
+
 const finishSingleScanIfNeeded = () => {
-  if (!props.continuous) {
+  if (!props.continuous && !props.pauseOnScan) {
     singleScanLocked = true
     stopCamera()
   }
 }
 
 const handleRawDecoded = (raw: string) => {
-  if (singleScanLocked) return
+  if (singleScanLocked || isPaused.value) return
   const code = raw.trim()
   if (!code) return
   const now = Date.now()
@@ -144,6 +174,14 @@ const handleRawDecoded = (raw: string) => {
   lastCode = code
   lastCodeTime = now
   lastAnyTime = now
+
+  if (props.pauseOnScan) {
+    pauseScanning()
+    triggerFeedback()
+    emit('detected', code)
+    return
+  }
+
   finishSingleScanIfNeeded()
   triggerFeedback()
   emit('detected', code)
@@ -157,11 +195,17 @@ const startNativeDetectorLoop = (token: number, detector: any) => {
   let busy = false
   const tick = async () => {
     if (token !== activeStartToken || singleScanLocked || !videoRef.value) return
-    if (!busy && videoRef.value.readyState >= 2) {
+    if (!isPaused.value && !busy && videoRef.value.readyState >= 2) {
       busy = true
       try {
         const results = await detector.detect(videoRef.value)
-        if (token === activeStartToken && !singleScanLocked && Array.isArray(results) && results.length > 0) {
+        if (
+          token === activeStartToken &&
+          !singleScanLocked &&
+          !isPaused.value &&
+          Array.isArray(results) &&
+          results.length > 0
+        ) {
           const val = results[0]?.rawValue
           if (val) handleRawDecoded(String(val))
         }
@@ -180,7 +224,7 @@ const startNativeDetectorLoop = (token: number, detector: any) => {
 
 const startCamera = async () => {
   stopCamera()
-  if (singleScanLocked) return
+  if (singleScanLocked || isPaused.value) return
   const token = activeStartToken
   cameraError.value = null
 
@@ -223,7 +267,9 @@ const startCamera = async () => {
       return
     }
     videoEl.srcObject = stream
-    await videoEl.play().catch(() => {})
+    if (!isPaused.value) {
+      await videoEl.play().catch(() => {})
+    }
 
     if (token !== activeStartToken || singleScanLocked) return
 
@@ -252,7 +298,7 @@ const startCamera = async () => {
       engineLabel.value = 'zxing'
       cameraActive.value = true
       const controls = await zxingReader.decodeFromStream(stream, videoEl, (result) => {
-        if (token !== activeStartToken || singleScanLocked) return
+        if (token !== activeStartToken || singleScanLocked || isPaused.value) return
         if (result) {
           handleRawDecoded(result.getText())
         }
@@ -297,10 +343,18 @@ const submitManual = () => {
   if (!code) return
   lastCode = ''
   lastAnyTime = 0
+  manualCode.value = ''
+
+  if (props.pauseOnScan) {
+    pauseScanning()
+    triggerFeedback()
+    emit('detected', code)
+    return
+  }
+
   finishSingleScanIfNeeded()
   triggerFeedback()
   emit('detected', code)
-  manualCode.value = ''
   if (!props.continuous) {
     emit('close')
   }
@@ -322,9 +376,18 @@ const handleFileChange = async (ev: Event) => {
     const res = await zxingReader.decodeFromImageUrl(url)
     lastCode = ''
     lastAnyTime = 0
+    const code = res.getText().trim()
+
+    if (props.pauseOnScan) {
+      pauseScanning()
+      triggerFeedback()
+      emit('detected', code)
+      return
+    }
+
     finishSingleScanIfNeeded()
     triggerFeedback()
-    emit('detected', res.getText().trim())
+    emit('detected', code)
     if (!props.continuous) {
       emit('close')
     }
@@ -343,14 +406,16 @@ watch(
     if (isOpen) {
       manualCode.value = ''
       singleScanLocked = false
+      isPaused.value = false
       lastCode = ''
       lastCodeTime = 0
       lastAnyTime = 0
       setTimeout(() => {
-        if (props.open && !singleScanLocked) startCamera()
+        if (props.open && !singleScanLocked && !isPaused.value) startCamera()
       }, 60)
     } else {
       singleScanLocked = true
+      isPaused.value = false
       stopCamera()
     }
   },
@@ -391,7 +456,7 @@ onBeforeUnmount(stopCamera)
             <span class="truncate">{{ title }}</span>
           </h3>
           <p class="text-[11px] mt-0.5 truncate" :class="fullscreen ? 'text-zinc-300' : 'text-muted-foreground'">
-            {{ hint }}
+            {{ isPaused ? 'Kamera dijeda — pilih Scan Lagi atau Bayar.' : hint }}
           </p>
         </div>
         <button
@@ -420,8 +485,11 @@ onBeforeUnmount(stopCamera)
         >
           <video ref="videoRef" playsinline muted autoplay class="w-full h-full object-cover" />
 
-          <!-- Overlay reticle -->
-          <div v-if="cameraActive" class="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <!-- Overlay reticle (aktif saat scanning) -->
+          <div
+            v-if="cameraActive && !isPaused"
+            class="pointer-events-none absolute inset-0 flex items-center justify-center"
+          >
             <div
               :class="
                 fullscreen
@@ -429,6 +497,23 @@ onBeforeUnmount(stopCamera)
                   : 'w-[78%] h-[42%] rounded-lg border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.38)]'
               "
             />
+          </div>
+
+          <!-- Overlay indikator saat kamera freeze (pauseOnScan) -->
+          <div
+            v-if="pauseOnScan && isPaused"
+            class="pointer-events-none absolute inset-0 bg-black/45 flex items-center justify-center p-4"
+          >
+            <div
+              class="rounded-full px-4 py-1.5 text-xs font-semibold tracking-wide shadow-lg border"
+              :class="
+                statusType === 'error'
+                  ? 'bg-destructive/90 border-destructive/60 text-white'
+                  : 'bg-emerald-600/90 border-emerald-400/70 text-white'
+              "
+            >
+              {{ statusType === 'error' ? 'Barcode Belum Terdaftar' : 'Berhasil Terbaca • Kamera Dijeda' }}
+            </div>
           </div>
 
           <div
@@ -439,7 +524,7 @@ onBeforeUnmount(stopCamera)
           </div>
 
           <div
-            v-if="starting"
+            v-if="starting && !isPaused"
             class="absolute inset-0 bg-black/75 flex flex-col items-center justify-center gap-2 text-white text-xs"
           >
             <Camera class="h-6 w-6 animate-pulse" />
@@ -447,7 +532,7 @@ onBeforeUnmount(stopCamera)
           </div>
 
           <div
-            v-if="!cameraActive && !starting"
+            v-if="!cameraActive && !starting && !isPaused"
             class="absolute inset-0 bg-zinc-900 flex flex-col items-center justify-center gap-2 p-4 text-center text-zinc-200 text-xs"
           >
             <CameraOff class="h-7 w-7 opacity-70" />
@@ -467,87 +552,97 @@ onBeforeUnmount(stopCamera)
               : 'space-y-3'
           "
         >
-          <!-- Status banner hasil scan terakhir -->
-          <div
-            v-if="statusMessage"
-            class="rounded-md border px-3 py-2 text-xs font-medium"
-            :class="
-              statusType === 'error'
-                ? 'border-destructive/40 bg-destructive/10 text-destructive'
-                : statusType === 'warning'
-                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-            "
-          >
-            {{ statusMessage }}
-          </div>
+          <!-- Panel khusus saat paused (Pause-on-Scan) -->
+          <template v-if="pauseOnScan && isPaused && $slots.paused">
+            <slot name="paused" :resume="resumeScan" />
+          </template>
 
-          <!-- Camera controls -->
-          <div class="flex flex-wrap items-center gap-2">
-            <Button
-              v-if="torchSupported && cameraActive"
-              type="button"
-              variant="outline"
-              size="sm"
-              class="gap-1.5 flex-1"
-              :class="fullscreen ? 'bg-zinc-900 border-white/20 text-white hover:bg-zinc-800 hover:text-white' : ''"
-              @click="toggleTorch"
+          <template v-else>
+            <!-- Status banner hasil scan terakhir -->
+            <div
+              v-if="statusMessage"
+              class="rounded-md border px-3 py-2 text-xs font-medium"
+              :class="
+                statusType === 'error'
+                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                  : statusType === 'warning'
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+              "
             >
-              <FlashlightOff v-if="torchOn" class="h-3.5 w-3.5" />
-              <Flashlight v-else class="h-3.5 w-3.5" />
-              <span>{{ torchOn ? 'Matikan Senter' : 'Senter' }}</span>
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              class="gap-1.5 flex-1"
-              :class="fullscreen ? 'bg-zinc-900 border-white/20 text-white hover:bg-zinc-800 hover:text-white' : ''"
-              :disabled="decodingPhoto"
-              @click="triggerPhotoInput"
-            >
-              <ImagePlus class="h-3.5 w-3.5" />
-              <span>{{ decodingPhoto ? 'Membaca Foto...' : 'Scan dari Foto' }}</span>
-            </Button>
-            <input
-              ref="fileInputRef"
-              type="file"
-              accept="image/*"
-              capture="environment"
-              class="hidden"
-              @change="handleFileChange"
-            />
-          </div>
-
-          <!-- Input Manual / Bluetooth HID Scanner -->
-          <form
-            @submit.prevent="submitManual"
-            class="space-y-1.5 pt-2 border-t"
-            :class="fullscreen ? 'border-white/10' : 'border-border'"
-          >
-            <label
-              class="text-[11px] font-medium flex items-center gap-1.5"
-              :class="fullscreen ? 'text-zinc-300' : 'text-muted-foreground'"
-            >
-              <Keyboard class="h-3.5 w-3.5" />
-              <span>Input Manual / Scanner Bluetooth-USB (Enter)</span>
-            </label>
-            <div class="flex gap-2">
-              <Input
-                v-model="manualCode"
-                placeholder="Contoh: 8992761132018"
-                class="h-9 text-sm font-mono flex-1"
-                :class="fullscreen ? 'bg-zinc-900 border-white/20 text-white placeholder:text-zinc-400' : ''"
-              />
-              <Button type="submit" size="sm" class="h-9 px-3">Pakai</Button>
+              {{ statusMessage }}
             </div>
-          </form>
 
-          <div v-if="!fullscreen" class="flex justify-end pt-1">
-            <Button type="button" variant="outline" size="sm" @click="emit('close')">
-              {{ continuous ? 'Selesai Scan' : 'Tutup' }}
-            </Button>
-          </div>
+            <!-- Bar ringkas saat live scan (mis. tombol Bayar) -->
+            <slot name="live-footer" />
+
+            <!-- Camera controls -->
+            <div class="flex flex-wrap items-center gap-2">
+              <Button
+                v-if="torchSupported && cameraActive"
+                type="button"
+                variant="outline"
+                size="sm"
+                class="gap-1.5 flex-1"
+                :class="fullscreen ? 'bg-zinc-900 border-white/20 text-white hover:bg-zinc-800 hover:text-white' : ''"
+                @click="toggleTorch"
+              >
+                <FlashlightOff v-if="torchOn" class="h-3.5 w-3.5" />
+                <Flashlight v-else class="h-3.5 w-3.5" />
+                <span>{{ torchOn ? 'Matikan Senter' : 'Senter' }}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                class="gap-1.5 flex-1"
+                :class="fullscreen ? 'bg-zinc-900 border-white/20 text-white hover:bg-zinc-800 hover:text-white' : ''"
+                :disabled="decodingPhoto"
+                @click="triggerPhotoInput"
+              >
+                <ImagePlus class="h-3.5 w-3.5" />
+                <span>{{ decodingPhoto ? 'Membaca Foto...' : 'Scan dari Foto' }}</span>
+              </Button>
+              <input
+                ref="fileInputRef"
+                type="file"
+                accept="image/*"
+                capture="environment"
+                class="hidden"
+                @change="handleFileChange"
+              />
+            </div>
+
+            <!-- Input Manual / Bluetooth HID Scanner -->
+            <form
+              @submit.prevent="submitManual"
+              class="space-y-1.5 pt-2 border-t"
+              :class="fullscreen ? 'border-white/10' : 'border-border'"
+            >
+              <label
+                class="text-[11px] font-medium flex items-center gap-1.5"
+                :class="fullscreen ? 'text-zinc-300' : 'text-muted-foreground'"
+              >
+                <Keyboard class="h-3.5 w-3.5" />
+                <span>Input Manual / Scanner Bluetooth-USB (Enter)</span>
+              </label>
+              <div class="flex gap-2">
+                <Input
+                  v-model="manualCode"
+                  placeholder="Contoh: 8992761132018"
+                  class="h-9 text-sm font-mono flex-1"
+                  :class="fullscreen ? 'bg-zinc-900 border-white/20 text-white placeholder:text-zinc-400' : ''"
+                />
+                <Button type="submit" size="sm" class="h-9 px-3">Pakai</Button>
+              </div>
+            </form>
+
+            <div v-if="!fullscreen" class="flex justify-end pt-1">
+              <Button type="button" variant="outline" size="sm" @click="emit('close')">
+                {{ continuous ? 'Selesai Scan' : 'Tutup' }}
+              </Button>
+            </div>
+          </template>
         </div>
       </div>
     </div>
