@@ -2,6 +2,7 @@
 import { ref, computed } from 'vue'
 import type { CartItem } from '@/types/database'
 import { getBranchReceiptHeader } from '@/lib/branchReceipt'
+import { isAndroidDevice, buildRawBtIntentUrl, buildRawBtSchemeUrl } from '@/lib/escposReceipt'
 import { useReceiptPdf, type ReceiptData } from '@/composables/useReceiptPdf'
 import { useReceiptImage } from '@/composables/useReceiptImage'
 import { useThermalPrint } from '@/composables/useThermalPrint'
@@ -42,11 +43,30 @@ const emit = defineEmits<{
 
 const { downloadInvoicePdf, buildWhatsAppUrl } = useReceiptPdf()
 const { downloadReceiptImage, shareReceiptImageToWhatsApp } = useReceiptImage()
-const { printThermal58mm } = useThermalPrint()
+const { printThermal58mm, printBrowser58mm } = useThermalPrint()
 const notice = ref('')
 const noticeType = ref<'info' | 'error'>('info')
 
 const receiptHeader = computed(() => getBranchReceiptHeader(props.invoice?.branch_id))
+const isAndroid = computed(() => isAndroidDevice())
+
+const rawBtIntentUrl = computed(() => {
+  if (!props.invoice || !isAndroid.value) return ''
+  try {
+    return buildRawBtIntentUrl(props.invoice, props.invoice.cashier_name || 'kasir')
+  } catch {
+    return ''
+  }
+})
+
+const rawBtSchemeUrl = computed(() => {
+  if (!props.invoice || !isAndroid.value) return ''
+  try {
+    return buildRawBtSchemeUrl(props.invoice, props.invoice.cashier_name || 'kasir')
+  } catch {
+    return ''
+  }
+})
 
 const showNotice = (msg: string, type: 'info' | 'error' = 'info', duration = 3000) => {
   notice.value = msg
@@ -120,7 +140,7 @@ const buildDpWhatsAppUrl = (inv: CompletedInvoice) => {
     `Tanggal: ${dateStr}`,
     `Pelanggan: ${inv.customer_name}`,
     `--------------------------------`,
-    ...inv.items.map((it) => `• ${it.description} (${it.qty} ${it.unit}) - ${formatIDR(it.subtotal)}`),
+    ...inv.items.map((it) => `- ${it.description} (${it.qty} ${it.unit}) - ${formatIDR(it.subtotal)}`),
     `--------------------------------`,
     ...(inv.discount_total > 0
       ? [`Subtotal: ${formatIDR(inv.subtotal)}`, `Diskon: -${formatIDR(inv.discount_total)}`]
@@ -187,6 +207,24 @@ const printReceipt = () => {
     printThermal58mm(props.invoice, props.invoice.cashier_name || 'kasir')
   } catch (err: any) {
     showNotice(err?.message || 'Gagal membuka print thermal 58mm.', 'error', 4500)
+  }
+}
+
+const handleRawBtLinkClick = (url: string, label: string, e: MouseEvent) => {
+  if (!url) {
+    e.preventDefault()
+    showNotice(`Gagal menyiapkan data ${label}. Cek detail invoice.`, 'error', 4500)
+    return
+  }
+  showNotice(`Membuka ${label}... Jika tidak tercetak, coba tombol cetak lainnya.`, 'info', 4500)
+}
+
+const printBrowserFallback = () => {
+  if (!props.invoice) return
+  try {
+    printBrowser58mm(props.invoice, props.invoice.cashier_name || 'kasir')
+  } catch (err: any) {
+    showNotice(err?.message || 'Gagal membuka dialog print browser.', 'error', 4500)
   }
 }
 </script>
@@ -347,11 +385,39 @@ const printReceipt = () => {
             <MessageCircle class="h-3.5 w-3.5" />
             <span>WA Teks</span>
           </Button>
-          <Button variant="outline" size="sm" class="gap-1.5" @click="printReceipt">
+          <a
+            v-if="isAndroid"
+            :href="rawBtIntentUrl || '#'"
+            class="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-input bg-background px-3 text-xs font-medium shadow-xs hover:bg-accent hover:text-accent-foreground"
+            @click="handleRawBtLinkClick(rawBtIntentUrl, 'RawBT (Intent)', $event)"
+          >
+            <Printer class="h-3.5 w-3.5" />
+            <span>Print 58mm</span>
+          </a>
+          <Button v-else variant="outline" size="sm" class="gap-1.5" @click="printReceipt">
             <Printer class="h-3.5 w-3.5" />
             <span>Print 58mm</span>
           </Button>
           <Button size="sm" @click="emit('close')">Done</Button>
+          <a
+            v-if="isAndroid"
+            :href="rawBtSchemeUrl || '#'"
+            class="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-input bg-background px-3 text-xs font-medium shadow-xs hover:bg-accent hover:text-accent-foreground"
+            @click="handleRawBtLinkClick(rawBtSchemeUrl, 'RawBT (Langsung)', $event)"
+          >
+            <Printer class="h-3.5 w-3.5" />
+            <span>RawBT Alt</span>
+          </a>
+          <Button
+            v-if="isAndroid"
+            variant="outline"
+            size="sm"
+            class="gap-1.5"
+            @click="printBrowserFallback"
+          >
+            <Printer class="h-3.5 w-3.5" />
+            <span>Dialog Print</span>
+          </Button>
         </div>
       </CardContent>
     </Card>

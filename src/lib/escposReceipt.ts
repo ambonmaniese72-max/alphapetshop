@@ -19,10 +19,10 @@ const formatIDR = (val: number) =>
 
 const toAscii = (value: unknown): string =>
   String(value ?? '')
-    .replace(/[•·]/g, '-')
-    .replace(/[–—]/g, '-')
-    .replace(/[“”]/g, '"')
-    .replace(/[‘’]/g, "'")
+    .replace(/[\u2022\u00b7]/g, '-')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\u201c\u201d]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
     .replace(/\r?\n/g, ' ')
     .replace(/[^\x20-\x7e]/g, '')
     .replace(/\s+/g, ' ')
@@ -253,12 +253,27 @@ export function buildRawBtIntentUrl(
   return `intent:base64,${b64}#Intent;scheme=rawbt;package=${RAWBT_PACKAGE};end;`
 }
 
-export function sendToRawBt(invoice: CompletedInvoice, cashierName = 'kasir'): void {
-  const intentUrl = buildRawBtIntentUrl(invoice, cashierName)
+export function buildRawBtSchemeUrl(
+  invoice: CompletedInvoice,
+  cashierName = 'kasir'
+): string {
+  const b64 = buildEscPosReceiptBase64(invoice, cashierName)
+  return `rawbt:base64,${b64}`
+}
+
+export function sendToRawBt(
+  invoice: CompletedInvoice,
+  cashierName = 'kasir',
+  mode: 'intent' | 'scheme' = 'intent'
+): void {
+  const url =
+    mode === 'scheme'
+      ? buildRawBtSchemeUrl(invoice, cashierName)
+      : buildRawBtIntentUrl(invoice, cashierName)
   const link = document.createElement('a')
-  link.href = intentUrl
-  link.style.display = 'none'
+  link.href = url
+  link.rel = 'noopener'
   document.body.appendChild(link)
   link.click()
-  link.remove()
+  window.setTimeout(() => link.remove(), 1500)
 }
