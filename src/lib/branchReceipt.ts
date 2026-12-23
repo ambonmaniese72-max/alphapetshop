@@ -7,6 +7,8 @@ export interface BranchReceiptHeader {
   title: string
   addressLine: string
   phoneLine: string
+  logoUrl?: string
+  stripBlackBg?: boolean
 }
 
 const BRANCH_RECEIPT_META: Record<BranchId, Omit<BranchReceiptHeader, 'id'>> = {
@@ -15,18 +17,23 @@ const BRANCH_RECEIPT_META: Record<BranchId, Omit<BranchReceiptHeader, 'id'>> = {
     title: 'ALPHA PETSHOP',
     addressLine: 'Jl. Raya Dukuh Kupang Barat 21, Surabaya',
     phoneLine: 'WA 0851-7231-5621',
+    logoUrl: '/logos/alpha.png',
   },
   'pawfect-km': {
     name: 'Pawfect Kampung Malang',
     title: 'PAWFECT KAMPUNG MALANG',
     addressLine: 'Surabaya',
     phoneLine: '',
+    logoUrl: '/logos/pawfect.jpg',
+    stripBlackBg: true,
   },
   'pawfect-bu': {
     name: 'Pawfect Banyu Urip',
     title: 'PAWFECT BANYU URIP',
     addressLine: 'Surabaya',
     phoneLine: '',
+    logoUrl: '/logos/pawfect.jpg',
+    stripBlackBg: true,
   },
 }
 

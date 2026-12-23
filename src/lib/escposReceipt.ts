@@ -1,5 +1,6 @@
 import type { CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
 import { getBranchReceiptHeader } from '@/lib/branchReceipt'
+import { getCachedLogoEscPos } from '@/lib/thermalLogo'
 
 const LINE_WIDTH = 32
 const RAWBT_PACKAGE = 'ru.a402d.rawbtprinter'
@@ -63,7 +64,7 @@ class EscPosBuilder {
   private bytes: number[] = []
 
   cmd(seq: number[]): this {
-    this.bytes.push(...seq)
+    for (let i = 0; i < seq.length; i++) this.bytes.push(seq[i] ?? 0)
     return this
   }
 
@@ -168,7 +169,10 @@ export function buildEscPosReceiptBase64(
   const items = invoice.items || []
 
   const b = new EscPosBuilder()
-  b.cmd(CMD_INIT).cmd(CMD_ALIGN_CENTER).cmd(CMD_BOLD_ON).cmd(CMD_SIZE_TALL)
+  const logoCmd = getCachedLogoEscPos(header.logoUrl)
+  b.cmd(CMD_INIT).cmd(CMD_ALIGN_CENTER)
+  if (logoCmd) b.cmd(logoCmd).feed(1)
+  b.cmd(CMD_BOLD_ON).cmd(CMD_SIZE_TALL)
   b.wrappedLines(header.title)
   b.cmd(CMD_SIZE_NORMAL).cmd(CMD_BOLD_OFF)
   b.wrappedLines(header.addressLine)

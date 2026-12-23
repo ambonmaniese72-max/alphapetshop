@@ -1,5 +1,6 @@
 import type { CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
 import { getBranchReceiptHeader } from '@/lib/branchReceipt'
+import { getCachedBranchLogo } from '@/lib/thermalLogo'
 import { isAndroidDevice, sendToRawBt } from '@/lib/escposReceipt'
 
 const PRINT_ROOT_ID = 'alpha-thermal-print-root'
@@ -66,6 +67,7 @@ const ensurePrintStyle = () => {
         color: #000000 !important;
       }
       #${PRINT_ROOT_ID} .tp-center { text-align: center; }
+      #${PRINT_ROOT_ID} .tp-logo { display: block; max-width: 28mm; max-height: 24mm; margin: 0 auto 4px; object-fit: contain; filter: grayscale(100%) contrast(130%); }
       #${PRINT_ROOT_ID} .tp-title { font-size: 14px; font-weight: bold; margin-bottom: 2px; }
       #${PRINT_ROOT_ID} .tp-badge { font-size: 11px; font-weight: bold; margin-top: 3px; }
       #${PRINT_ROOT_ID} .tp-divider { border-top: 1px dashed #000; margin: 5px 0; }
@@ -95,6 +97,7 @@ export function useThermalPrint() {
     }
 
     const header = getBranchReceiptHeader(invoice.branch_id)
+    const logoSrc = getCachedBranchLogo(header.logoUrl)?.previewUrl || (header.stripBlackBg ? '' : header.logoUrl)
     const invNo = `INV-${invoice.id.slice(0, 8).toUpperCase()}`
     const paidAt = new Date(invoice.paid_at).toLocaleString('id-ID', {
       day: '2-digit',
@@ -192,6 +195,7 @@ export function useThermalPrint() {
 
     root.innerHTML = `
       <div class="tp-center">
+        ${logoSrc ? `<img class="tp-logo" src="${escapeHtml(logoSrc)}" alt="" />` : ''}
         <div class="tp-title">${escapeHtml(header.title)}</div>
         <div>${escapeHtml(header.addressLine)}</div>
         ${header.phoneLine ? `<div>${escapeHtml(header.phoneLine)}</div>` : ''}
