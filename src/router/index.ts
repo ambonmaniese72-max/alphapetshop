@@ -63,6 +63,23 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true },
   },
   {
+    path: '/inventory',
+    redirect: '/products?tab=retail',
+    meta: { requiresAuth: true },
+    children: [
+      {
+        path: 'purchases',
+        name: 'inventory-purchases',
+        component: () => import('@/views/inventory/PurchaseInvoicesView.vue'),
+      },
+      {
+        path: 'waste',
+        name: 'inventory-waste',
+        component: () => import('@/views/inventory/StockWasteView.vue'),
+      },
+    ],
+  },
+  {
     path: '/finance',
     name: 'finance',
     component: () => import('@/views/FinanceView.vue'),

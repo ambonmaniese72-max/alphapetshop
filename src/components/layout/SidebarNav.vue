@@ -3,7 +3,7 @@ import { ref, computed, watch, type Component } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   LayoutDashboard, Users, Stethoscope, ReceiptText, ShoppingCart,
-  FileClock, History, Package, Pill, Wrench, ClipboardList,
+  FileClock, History, Package, PackagePlus, PackageMinus, Pill, Wrench, ClipboardList,
   Wallet, UserCheck, ChevronDown,
 } from 'lucide-vue-next'
 import { useI18n } from '@/composables/useI18n'
@@ -50,6 +50,8 @@ const inventoryNav = computed<NavItem[]>(() => [
   { to: '/products?tab=retail', label: locale.value === 'en' ? 'Retail Stock' : 'Produk Retail', hint: locale.value === 'en' ? 'Stock, SKU & barcode' : 'Stok, SKU & barcode', icon: Package },
   { to: '/products?tab=medicine', label: locale.value === 'en' ? 'Clinic Medicines' : 'Obat Klinik', hint: locale.value === 'en' ? 'Stock & medicine price' : 'Stok & harga obat', icon: Pill },
   { to: '/products?tab=service', label: locale.value === 'en' ? 'Services' : 'Jasa & Layanan', hint: locale.value === 'en' ? 'Grooming & clinic fees' : 'Grooming & tarif jasa', icon: Wrench },
+  { to: '/inventory/purchases', label: locale.value === 'en' ? 'Purchase Invoices' : 'Faktur Pembelian', hint: locale.value === 'en' ? 'Supplier stock in' : 'Barang masuk supplier', icon: PackagePlus },
+  { to: '/inventory/waste', label: locale.value === 'en' ? 'Stock Waste' : 'Stok Terbuang', hint: locale.value === 'en' ? 'Damaged & expired' : 'Rusak, pecah & expired', icon: PackageMinus },
   { to: '/products?tab=history', label: locale.value === 'en' ? 'Stock Opname' : 'Riwayat Opname', hint: locale.value === 'en' ? 'Count sessions & log' : 'Hitung fisik & log stok', icon: ClipboardList },
 ])
 
