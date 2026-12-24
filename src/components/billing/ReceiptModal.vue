@@ -3,6 +3,7 @@ import { ref, computed, watch } from 'vue'
 import type { CartItem } from '@/types/database'
 import { getBranchReceiptHeader } from '@/lib/branchReceipt'
 import { isAndroidDevice, buildRawBtIntentUrl } from '@/lib/escposReceipt'
+import { sendRawBtUrlViaWs } from '@/lib/rawbtWs'
 import { loadBranchLogo } from '@/lib/thermalLogo'
 import { useReceiptPdf, type ReceiptData } from '@/composables/useReceiptPdf'
 import { useReceiptImage } from '@/composables/useReceiptImage'
@@ -50,9 +51,19 @@ const noticeType = ref<'info' | 'error'>('info')
 const logoPreviewUrl = ref('')
 const logoFailed = ref(false)
 const logoReady = ref(0)
+const isPrinting = ref(false)
+const showIntentFallback = ref(false)
 
 const receiptHeader = computed(() => getBranchReceiptHeader(props.invoice?.branch_id))
 const isAndroid = computed(() => isAndroidDevice())
+
+watch(
+  () => props.invoice?.id,
+  () => {
+    showIntentFallback.value = false
+    notice.value = ''
+  }
+)
 
 watch(
   () => [receiptHeader.value.logoUrl, receiptHeader.value.stripBlackBg] as const,
@@ -224,6 +235,30 @@ const printReceipt = () => {
   }
 }
 
+const handlePrintClick = async () => {
+  if (!props.invoice) return
+  if (!isAndroid.value) {
+    printReceipt()
+    return
+  }
+  if (!rawBtIntentUrl.value) {
+    showNotice('Gagal menyiapkan data Print. Cek detail invoice.', 'error', 4500)
+    return
+  }
+  if (isPrinting.value) return
+  isPrinting.value = true
+  showIntentFallback.value = false
+  try {
+    await sendRawBtUrlViaWs(rawBtIntentUrl.value)
+    showNotice('Struk terkirim ke printer.', 'info', 2500)
+  } catch (err: any) {
+    showIntentFallback.value = true
+    showNotice(err?.message || 'Gagal konek ke server RawBT.', 'error', 7000)
+  } finally {
+    isPrinting.value = false
+  }
+}
+
 const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
   if (!url) {
     e.preventDefault()
@@ -380,6 +415,15 @@ const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
           {{ notice }}
         </p>
 
+        <a
+          v-if="isAndroid && showIntentFallback && rawBtIntentUrl"
+          :href="rawBtIntentUrl"
+          class="block text-center text-[11px] font-medium text-primary underline underline-offset-2 print:hidden"
+          @click="handleRawBtLinkClick(rawBtIntentUrl, $event)"
+        >
+          Kirim lewat dialog RawBT (cadangan)
+        </a>
+
         <div class="grid grid-cols-2 gap-2 pt-2 print:hidden">
           <Button variant="outline" size="sm" class="gap-1.5" @click="handleDownloadPdf">
             <FileDown class="h-3.5 w-3.5" />
@@ -397,18 +441,15 @@ const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
             <MessageCircle class="h-3.5 w-3.5" />
             <span>WA Teks</span>
           </Button>
-          <a
-            v-if="isAndroid"
-            :href="rawBtIntentUrl || '#'"
-            class="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-input bg-background px-3 text-xs font-medium shadow-xs hover:bg-accent hover:text-accent-foreground"
-            @click="handleRawBtLinkClick(rawBtIntentUrl, $event)"
+          <Button
+            variant="outline"
+            size="sm"
+            class="gap-1.5"
+            :disabled="isPrinting"
+            @click="handlePrintClick"
           >
             <Printer class="h-3.5 w-3.5" />
-            <span>Print</span>
-          </a>
-          <Button v-else variant="outline" size="sm" class="gap-1.5" @click="printReceipt">
-            <Printer class="h-3.5 w-3.5" />
-            <span>Print</span>
+            <span>{{ isPrinting ? 'Mencetak...' : 'Print' }}</span>
           </Button>
           <Button size="sm" @click="emit('close')">Done</Button>
         </div>
