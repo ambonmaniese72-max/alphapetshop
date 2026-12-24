@@ -5,13 +5,21 @@ import { getBranchReceiptHeader } from '@/lib/branchReceipt'
 import { isAndroidDevice, buildRawBtIntentUrl } from '@/lib/escposReceipt'
 import { sendRawBtUrlViaWs } from '@/lib/rawbtWs'
 import { loadBranchLogo } from '@/lib/thermalLogo'
+import {
+  isNativeBtAvailable,
+  listPairedPrinters,
+  savePrinterAddress,
+  getSavedPrinterAddress,
+  printEscPosNative,
+  type BtDevice,
+} from '@/lib/nativeBtPrint'
 import { useReceiptPdf, type ReceiptData } from '@/composables/useReceiptPdf'
 import { useReceiptImage } from '@/composables/useReceiptImage'
 import { useThermalPrint } from '@/composables/useThermalPrint'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { CheckCircle2, Printer, FileDown, MessageCircle, ImageDown, Share2 } from 'lucide-vue-next'
+import { CheckCircle2, Printer, FileDown, MessageCircle, ImageDown, Share2, Bluetooth } from 'lucide-vue-next'
 
 export interface CompletedInvoice {
   id: string
@@ -54,14 +62,21 @@ const logoReady = ref(0)
 const isPrinting = ref(false)
 const showIntentFallback = ref(false)
 
+const showBtPicker = ref(false)
+const btDevices = ref<BtDevice[]>([])
+const savedBtMac = ref(getSavedPrinterAddress())
+
 const receiptHeader = computed(() => getBranchReceiptHeader(props.invoice?.branch_id))
 const isAndroid = computed(() => isAndroidDevice())
+const useNativeBt = computed(() => isNativeBtAvailable())
 
 watch(
   () => props.invoice?.id,
   () => {
     showIntentFallback.value = false
+    showBtPicker.value = false
     notice.value = ''
+    savedBtMac.value = getSavedPrinterAddress()
   }
 )
 
@@ -87,13 +102,26 @@ const activeLogoUrl = computed(() => {
 
 const rawBtIntentUrl = computed(() => {
   void logoReady.value
-  if (!props.invoice || !isAndroid.value) return ''
+  if (!props.invoice || (!isAndroid.value && !useNativeBt.value)) return ''
   try {
     return buildRawBtIntentUrl(props.invoice, props.invoice.cashier_name || 'kasir')
   } catch {
     return ''
   }
 })
+
+const decodeRawBtUrlToBytes = (url: string): Uint8Array => {
+  const match = url.match(/base64,([^#;]+)/i)
+  if (!match || !match[1]) {
+    throw new Error('Data ESC/POS tidak valid untuk print Bluetooth.')
+  }
+  const binary = atob(match[1].trim())
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
+}
 
 const showNotice = (msg: string, type: 'info' | 'error' = 'info', duration = 3000) => {
   notice.value = msg
@@ -235,12 +263,58 @@ const printReceipt = () => {
   }
 }
 
+const openBtPicker = async () => {
+  try {
+    btDevices.value = await listPairedPrinters()
+    showBtPicker.value = true
+    if (!btDevices.value.length) {
+      showNotice('Belum ada perangkat Bluetooth yang di-pair di HP.', 'error', 4000)
+    }
+  } catch (err: any) {
+    showNotice(err?.message || 'Gagal membaca daftar Bluetooth.', 'error', 4500)
+  }
+}
+
+const selectBtDevice = (device: BtDevice) => {
+  const mac = device.address || device.id || ''
+  if (!mac) return
+  savePrinterAddress(mac)
+  savedBtMac.value = mac
+  showBtPicker.value = false
+  showNotice(`Printer dipilih: ${device.name || mac}`, 'info', 3000)
+}
+
 const handlePrintClick = async () => {
   if (!props.invoice) return
+
+  // 1. Jalur Native APK Android (Bluetooth SPP langsung, tanpa RawBT)
+  if (useNativeBt.value) {
+    if (!rawBtIntentUrl.value) {
+      showNotice('Gagal menyiapkan data Print. Cek detail invoice.', 'error', 4500)
+      return
+    }
+    if (isPrinting.value) return
+    isPrinting.value = true
+    try {
+      const bytes = decodeRawBtUrlToBytes(rawBtIntentUrl.value)
+      await printEscPosNative(bytes)
+      savedBtMac.value = getSavedPrinterAddress()
+      showNotice('Struk terkirim ke printer Bluetooth.', 'info', 2500)
+    } catch (err: any) {
+      showNotice(err?.message || 'Gagal print via Bluetooth.', 'error', 6000)
+    } finally {
+      isPrinting.value = false
+    }
+    return
+  }
+
+  // 2. Jalur Desktop / Non-Android Browser
   if (!isAndroid.value) {
     printReceipt()
     return
   }
+
+  // 3. Jalur Android Browser (RawBT WS + fallback dialog)
   if (!rawBtIntentUrl.value) {
     showNotice('Gagal menyiapkan data Print. Cek detail invoice.', 'error', 4500)
     return
@@ -415,8 +489,31 @@ const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
           {{ notice }}
         </p>
 
+        <div v-if="useNativeBt" class="space-y-1.5 print:hidden">
+          <button
+            type="button"
+            class="flex w-full items-center justify-center gap-1 text-[11px] font-medium text-primary hover:underline"
+            @click="openBtPicker"
+          >
+            <Bluetooth class="h-3 w-3" />
+            <span>{{ savedBtMac ? `Printer BT: ${savedBtMac} (Ganti)` : 'Pilih Printer Bluetooth' }}</span>
+          </button>
+          <div v-if="showBtPicker && btDevices.length" class="rounded-md border border-border bg-muted/40 p-1.5 space-y-1">
+            <button
+              v-for="dev in btDevices"
+              :key="dev.address || dev.id"
+              type="button"
+              class="w-full rounded px-2 py-1.5 text-left text-[11px] hover:bg-background flex justify-between items-center"
+              @click="selectBtDevice(dev)"
+            >
+              <span class="font-medium truncate">{{ dev.name || 'Printer BT' }}</span>
+              <span class="font-mono text-[10px] text-muted-foreground">{{ dev.address || dev.id }}</span>
+            </button>
+          </div>
+        </div>
+
         <a
-          v-if="isAndroid && showIntentFallback && rawBtIntentUrl"
+          v-if="!useNativeBt && isAndroid && showIntentFallback && rawBtIntentUrl"
           :href="rawBtIntentUrl"
           class="block text-center text-[11px] font-medium text-primary underline underline-offset-2 print:hidden"
           @click="handleRawBtLinkClick(rawBtIntentUrl, $event)"
