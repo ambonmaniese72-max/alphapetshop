@@ -34,13 +34,24 @@ jobs:
       - name: Build web app
         run: npm run build
 
-      - name: Install Capacitor (CI only)
-        run: npm install --no-save @capacitor/core @capacitor/android @capacitor/cli
+      - name: Install Capacitor & Bluetooth Serial (CI only)
+        run: npm install --no-save @capacitor/core @capacitor/android @capacitor/cli cordova-plugin-bluetooth-serial
 
       - name: Add Android platform if missing
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
+          fi
+
+      - name: Ensure Bluetooth permissions in AndroidManifest
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "BLUETOOTH_CONNECT" "$MANIFEST"; then
+            sed -i '/<application/i \
+              <uses-permission android:name="android.permission.BLUETOOTH" />\
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />\
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />' "$MANIFEST"
           fi
 
       - name: Sync Capacitor Android
