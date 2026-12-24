@@ -3,6 +3,8 @@ export interface BranchLogoAsset {
   previewUrl: string
 }
 
+const PAPER_WIDTH_PX = 384 // 58mm thermal head = 384 dots (48 bytes)
+
 const BAYER4: number[][] = [
   [0, 8, 2, 10],
   [12, 4, 14, 6],
@@ -84,7 +86,7 @@ export async function loadBranchLogo(
   const active = pending.get(logoUrl)
   if (active) return active
 
-  const maxSize = opts?.maxSize ?? 160
+  const maxSize = Math.min(PAPER_WIDTH_PX, opts?.maxSize ?? 160)
   const stripBlackBg = Boolean(opts?.stripBlackBg)
 
   const task = (async (): Promise<BranchLogoAsset | null> => {
@@ -110,30 +112,33 @@ export async function loadBranchLogo(
       }
 
       const scale = Math.min(maxSize / srcW, maxSize / srcH)
-      const w = Math.max(8, Math.floor((srcW * scale) / 8) * 8)
-      const h = Math.max(1, Math.round(srcH * scale))
+      const drawW = Math.max(8, Math.round(srcW * scale))
+      const drawH = Math.max(1, Math.round(srcH * scale))
+      const offsetX = Math.floor((PAPER_WIDTH_PX - drawW) / 2)
+
       const canvas = document.createElement('canvas')
-      canvas.width = w
-      canvas.height = h
+      canvas.width = PAPER_WIDTH_PX
+      canvas.height = drawH
       const ctx = canvas.getContext('2d')
       if (!ctx) return null
       ctx.fillStyle = '#ffffff'
-      ctx.fillRect(0, 0, w, h)
-      ctx.drawImage(drawSource, 0, 0, w, h)
-      const { data } = ctx.getImageData(0, 0, w, h)
-      const widthBytes = w / 8
+      ctx.fillRect(0, 0, PAPER_WIDTH_PX, drawH)
+      ctx.drawImage(drawSource, offsetX, 0, drawW, drawH)
+
+      const { data } = ctx.getImageData(0, 0, PAPER_WIDTH_PX, drawH)
+      const widthBytes = PAPER_WIDTH_PX / 8 // 48 bytes
       const escpos: number[] = [
         0x1d, 0x76, 0x30, 0x00,
         widthBytes & 0xff, (widthBytes >> 8) & 0xff,
-        h & 0xff, (h >> 8) & 0xff,
+        drawH & 0xff, (drawH >> 8) & 0xff,
       ]
-      for (let y = 0; y < h; y++) {
+      for (let y = 0; y < drawH; y++) {
         const bRow = BAYER4[y & 3]
         for (let bx = 0; bx < widthBytes; bx++) {
           let byte = 0
           for (let bit = 0; bit < 8; bit++) {
             const x = bx * 8 + bit
-            const idx = (y * w + x) * 4
+            const idx = (y * PAPER_WIDTH_PX + x) * 4
             if ((data[idx + 3] ?? 0) < 128) continue
             const gray =
               0.299 * (data[idx] ?? 255) +
