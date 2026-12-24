@@ -61,7 +61,8 @@ export async function printEscPosNative(bytes: Uint8Array, address?: string): Pr
   })
 
   try {
-    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    const buf = new ArrayBuffer(bytes.byteLength)
+    new Uint8Array(buf).set(bytes)
     await new Promise<void>((resolve, reject) => {
       bt.write(buf, () => resolve(), (e) => reject(new Error(`Gagal kirim data ke printer: ${String(e ?? '')}`)))
     })
