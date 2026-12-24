@@ -3,7 +3,7 @@ export interface BranchLogoAsset {
   previewUrl: string
 }
 
-const PAPER_WIDTH_PX = 384 // 58mm thermal head = 384 dots (48 bytes)
+const PAPER_WIDTH_PX = 240 // 30 bytes/baris, aman untuk buffer printer 58mm
 
 const BAYER4: number[][] = [
   [0, 8, 2, 10],
@@ -126,7 +126,7 @@ export async function loadBranchLogo(
       ctx.drawImage(drawSource, offsetX, 0, drawW, drawH)
 
       const { data } = ctx.getImageData(0, 0, PAPER_WIDTH_PX, drawH)
-      const widthBytes = PAPER_WIDTH_PX / 8 // 48 bytes
+      const widthBytes = PAPER_WIDTH_PX / 8 // 30 bytes
       const escpos: number[] = [
         0x1d, 0x76, 0x30, 0x00,
         widthBytes & 0xff, (widthBytes >> 8) & 0xff,
