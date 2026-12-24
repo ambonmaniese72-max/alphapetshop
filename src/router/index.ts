@@ -6,6 +6,8 @@ declare module 'vue-router' {
     requiresAuth?: boolean
     guestOnly?: boolean
     roles?: string[]
+    featureTitle?: string
+    featureDesc?: string
   }
 }
 
@@ -18,8 +20,7 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/',
-    name: 'dashboard',
-    component: () => import('@/views/HomeView.vue'),
+    redirect: '/billing/pos',
     meta: { requiresAuth: true },
   },
   {
@@ -33,6 +34,28 @@ const routes: RouteRecordRaw[] = [
     name: 'medical',
     component: () => import('@/views/MedicalView.vue'),
     meta: { requiresAuth: true },
+  },
+  {
+    path: '/grooming',
+    name: 'grooming',
+    component: () => import('@/views/ComingSoonView.vue'),
+    meta: {
+      requiresAuth: true,
+      featureTitle: 'Grooming',
+      featureDesc:
+        'Antrean mandi/cukur, status progres groomer, komisi, dan kirim tagihan ke POS akan dibangun setelah POS dan RME Vet beres.',
+    },
+  },
+  {
+    path: '/hotel',
+    name: 'hotel',
+    component: () => import('@/views/ComingSoonView.vue'),
+    meta: {
+      requiresAuth: true,
+      featureTitle: 'Pet Hotel',
+      featureDesc:
+        'Check-in/out kandang, durasi menginap, DP/pelunasan, dan kirim tagihan ke POS akan dibangun setelah POS, RME Vet, dan Grooming beres.',
+    },
   },
   {
     path: '/billing',
@@ -107,17 +130,17 @@ router.beforeEach(async (to) => {
   const isGuestOnly = to.matched.some((record) => record.meta.guestOnly)
 
   if (isGuestOnly && loggedInStaff) {
-    return { path: '/' }
+    return { path: '/billing/pos' }
   }
 
   if (needsAuth && !loggedInStaff) {
-    return to.fullPath === '/'
+    return to.fullPath === '/' || to.fullPath === '/billing/pos'
       ? { path: '/login' }
       : { path: '/login', query: { redirect: to.fullPath } }
   }
 
   if (needsAuth && !hasRole(to.meta.roles)) {
-    return { path: '/' }
+    return { path: '/billing/pos' }
   }
 
   return true

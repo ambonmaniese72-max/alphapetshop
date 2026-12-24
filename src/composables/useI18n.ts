@@ -1,4 +1,4 @@
-﻿import { ref, computed } from 'vue'
+import { ref, computed } from 'vue'
 
 export type Locale = 'id' | 'en'
 
@@ -11,10 +11,12 @@ const messages = {
     management: 'Manajemen',
     dashboard: 'Dashboard',
     clients: 'Klien & Hewan',
-    medical: 'Rekam Medis',
-    billing: 'Penjualan / Kasir',
+    medical: 'RME Vet',
+    grooming: 'Grooming',
+    hotel: 'Pet Hotel',
+    billing: 'POS / Kasir',
     billingPos: 'Kasir (POS)',
-    billingDrafts: 'Tagihan Klinik',
+    billingDrafts: 'Draft / DP',
     billingHistory: 'Riwayat Transaksi',
     products: 'Produk & Jasa',
     finance: 'Keuangan',
@@ -26,10 +28,12 @@ const messages = {
     management: 'Management',
     dashboard: 'Dashboard',
     clients: 'Clients & Pets',
-    medical: 'Medical Records',
-    billing: 'Sales / Billing',
+    medical: 'RME Vet',
+    grooming: 'Grooming',
+    hotel: 'Pet Hotel',
+    billing: 'POS / Cashier',
     billingPos: 'Point of Sale (POS)',
-    billingDrafts: 'Clinic Drafts',
+    billingDrafts: 'Drafts / DP',
     billingHistory: 'Transaction History',
     products: 'Products & Services',
     finance: 'Finance',

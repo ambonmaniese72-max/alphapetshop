@@ -8,16 +8,32 @@ import PosCheckoutSummary from '@/components/pos/PosCheckoutSummary.vue'
 import PosCustomerModals from '@/components/pos/PosCustomerModals.vue'
 import ReceiptModal from '@/components/billing/ReceiptModal.vue'
 import CashierShiftModal from '@/components/billing/CashierShiftModal.vue'
+import PosAttendanceModal from '@/components/billing/PosAttendanceModal.vue'
 import BarcodeScannerModal from '@/components/common/BarcodeScannerModal.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
-import { X, ReceiptText, Clock, Users, UserPlus, PawPrint, Minus, Plus, CheckCircle2, AlertCircle, ScanBarcode, ShoppingBag, Trash2 } from 'lucide-vue-next'
+import { X, ReceiptText, Clock, Users, UserPlus, PawPrint, Minus, Plus, CheckCircle2, AlertCircle, ScanBarcode, ShoppingBag, Trash2, UserCheck } from 'lucide-vue-next'
 
 const catalogTab = ref<CatalogTab>('retail')
 const searchQuery = ref('')
 const showShiftModal = ref(false)
+const showAttendanceModal = ref(false)
+const attendanceSummary = ref({
+  selfCheckedIn: false,
+  selfCheckedOut: false,
+  presentCount: 0,
+  totalCount: 0,
+})
+const onAttendanceUpdated = (s: {
+  selfCheckedIn: boolean
+  selfCheckedOut: boolean
+  presentCount: number
+  totalCount: number
+}) => {
+  attendanceSummary.value = s
+}
 const showMobileBill = ref(false)
 const showScannerModal = ref(false)
 const showCustomerModal = ref(false)
@@ -96,6 +112,7 @@ watch(activeBranchId, () => {
   showCustomerModal.value = false
   showQuickOwnerModal.value = false
   showShiftModal.value = false
+  showAttendanceModal.value = false
   searchQuery.value = ''
 })
 
@@ -225,15 +242,27 @@ const goToCheckoutFromScanner = () => {
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 print:hidden">
       <div>
         <h1 class="text-2xl font-semibold tracking-tight flex flex-wrap items-baseline gap-2">
-          <span>Sales / Billing</span>
-          <span class="text-xs font-normal text-muted-foreground">— {{ activeBranch.name }}</span>
+          <span>POS / Kasir</span>
+          <span class="text-xs font-normal text-muted-foreground">&mdash; {{ activeBranch.name }}</span>
         </h1>
-        <p class="text-sm text-muted-foreground">Walk-in retail checkout, DP/deposit reservasi, tagihan klinik & struk 58mm/WA.</p>
+        <p class="text-sm text-muted-foreground">Kasir retail, jasa, DP/pelunasan, absen staf &amp; struk 58mm/WA.</p>
       </div>
-      <Button :variant="activeShift ? 'outline' : 'default'" size="sm" class="gap-1.5 w-fit" @click="showShiftModal = true">
-        <Clock class="h-4 w-4" />
-        <span>{{ activeShift ? 'Shift: ' + activeShift.opened_by + ' (Tutup)' : 'Buka Shift Kasir' }}</span>
-      </Button>
+      <div class="flex flex-wrap items-center gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          class="gap-1.5 w-fit"
+          :class="attendanceSummary.selfCheckedIn && !attendanceSummary.selfCheckedOut ? 'border-emerald-500/50 text-emerald-700 dark:text-emerald-400' : ''"
+          @click="showAttendanceModal = true"
+        >
+          <UserCheck class="h-4 w-4" />
+          <span>Absen{{ attendanceSummary.totalCount > 0 ? ` (${attendanceSummary.presentCount}/${attendanceSummary.totalCount})` : '' }}</span>
+        </Button>
+        <Button :variant="activeShift ? 'outline' : 'default'" size="sm" class="gap-1.5 w-fit" @click="showShiftModal = true">
+          <Clock class="h-4 w-4" />
+          <span>{{ activeShift ? 'Shift: ' + activeShift.opened_by + ' (Tutup)' : 'Buka Shift Kasir' }}</span>
+        </Button>
+      </div>
     </div>
 
     <Card v-if="unpaidInvoices.length > 0" class="print:hidden">
@@ -415,7 +444,7 @@ const goToCheckoutFromScanner = () => {
 
     <div
       v-if="cart.length > 0 && !showMobileBill"
-      class="lg:hidden print:hidden fixed bottom-16 inset-x-3 z-40"
+      class="lg:hidden print:hidden fixed bottom-[4.5rem] inset-x-3 z-40"
     >
       <button
         type="button"
@@ -455,6 +484,12 @@ const goToCheckoutFromScanner = () => {
       :active-shift="activeShift"
       @close="showShiftModal = false"
       @updated="(s) => (activeShift = s)"
+      @error="(m) => (errorMsg = m)"
+    />
+    <PosAttendanceModal
+      :open="showAttendanceModal"
+      @close="showAttendanceModal = false"
+      @updated="onAttendanceUpdated"
       @error="(m) => (errorMsg = m)"
     />
     <BarcodeScannerModal

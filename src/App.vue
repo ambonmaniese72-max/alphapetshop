@@ -2,10 +2,10 @@
 import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  LayoutDashboard,
+  BedDouble,
   Stethoscope,
-  ReceiptText,
-  Package,
+  ShoppingCart,
+  Scissors,
   Sun,
   Moon,
   Languages,
@@ -16,20 +16,29 @@ import {
 import { Button } from '@/components/ui/button'
 import BranchSwitcher from '@/components/layout/BranchSwitcher.vue'
 import SidebarNav from '@/components/layout/SidebarNav.vue'
+import BillingTabs from '@/components/billing/BillingTabs.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import { useAuth } from '@/composables/useAuth'
 
+const THEME_KEY = 'app-theme'
 const route = useRoute()
 const router = useRouter()
 const { locale, toggleLocale, t } = useI18n()
 const { activeBranch } = useActiveBranch()
 const { profile, user, role, signOut } = useAuth()
 
-const isDark = ref(false)
+const initialDark =
+  typeof localStorage !== 'undefined' && localStorage.getItem(THEME_KEY) === 'dark'
+const isDark = ref(initialDark)
+if (typeof document !== 'undefined') {
+  document.documentElement.classList.toggle('dark', isDark.value)
+}
+
 const isMobileMenuOpen = ref(false)
 
 const isLoginPage = computed(() => route.meta.guestOnly === true || route.path === '/login')
+const isBillingRoute = computed(() => route.path.startsWith('/billing'))
 const staffEmail = computed(() => profile.value?.email ?? user.value?.email ?? '-')
 const staffRole = computed(() => role.value ?? '-')
 
@@ -43,6 +52,9 @@ watch(
 const toggleTheme = () => {
   isDark.value = !isDark.value
   document.documentElement.classList.toggle('dark', isDark.value)
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(THEME_KEY, isDark.value ? 'dark' : 'light')
+  }
 }
 
 const handleSignOut = async () => {
@@ -52,11 +64,13 @@ const handleSignOut = async () => {
 }
 
 const mobileNav = computed(() => [
-  { to: '/', label: 'Home', icon: LayoutDashboard },
-  { to: '/medical', label: 'Medical', icon: Stethoscope },
-  { to: '/billing/pos', label: 'Billing', icon: ReceiptText },
-  { to: '/products', label: 'Products', icon: Package },
+  { to: '/hotel', matchPrefix: '/hotel', label: 'Hotel', icon: BedDouble, isCenter: false },
+  { to: '/medical', matchPrefix: '/medical', label: 'RME Vet', icon: Stethoscope, isCenter: false },
+  { to: '/billing/pos', matchPrefix: '/billing', label: 'POS', icon: ShoppingCart, isCenter: true },
+  { to: '/grooming', matchPrefix: '/grooming', label: 'Grooming', icon: Scissors, isCenter: false },
 ])
+
+const isMobileActive = (prefix: string) => route.path.startsWith(prefix)
 </script>
 
 <template>
@@ -77,7 +91,7 @@ const mobileNav = computed(() => [
           <div class="flex items-center justify-between px-1">
             <div>
               <h2 class="text-base font-bold tracking-tight">{{ activeBranch.name }}</h2>
-              <p class="text-xs text-muted-foreground">Surabaya &bull; Clinic & Retail</p>
+              <p class="text-xs text-muted-foreground">Clinic &bull; Retail &bull; POS</p>
             </div>
             <Button variant="ghost" size="icon" class="h-8 w-8" @click="isMobileMenuOpen = false">
               <X class="h-4 w-4" />
@@ -123,7 +137,7 @@ const mobileNav = computed(() => [
         <div class="px-2 space-y-2.5">
           <div>
             <h2 class="text-base font-bold tracking-tight">{{ activeBranch.name }}</h2>
-            <p class="text-xs text-muted-foreground">Surabaya &bull; Clinic & Retail</p>
+            <p class="text-xs text-muted-foreground">Clinic &bull; Retail &bull; POS</p>
           </div>
           <BranchSwitcher />
         </div>
@@ -161,24 +175,40 @@ const mobileNav = computed(() => [
 
     <!-- Main Content -->
     <main class="flex-1 p-4 md:p-6 pb-20 md:pb-6 overflow-x-hidden">
+      <BillingTabs v-if="isBillingRoute" class="mb-4 print:hidden" />
       <RouterView />
     </main>
 
-    <!-- Bottom Nav Mobile -->
-    <nav class="md:hidden fixed bottom-0 left-0 right-0 border-t border-border bg-background flex justify-around py-2 px-1 z-40">
+    <!-- Bottom Nav Mobile (5 slot simetris, POS di tengah) -->
+    <nav class="md:hidden fixed bottom-0 left-0 right-0 border-t border-border bg-background flex items-center py-1.5 px-1 z-40">
       <RouterLink
         v-for="item in mobileNav"
         :key="item.to"
         :to="item.to"
-        class="flex flex-col items-center gap-1 px-3 py-1 rounded-md text-xs"
-        :class="route.path.startsWith(item.to) && (item.to !== '/' || route.path === '/') ? 'text-primary font-semibold' : 'text-muted-foreground'"
+        class="flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1 rounded-md text-[11px] whitespace-nowrap transition-colors"
+        :class="
+          item.isCenter
+            ? isMobileActive(item.matchPrefix)
+              ? 'text-primary font-bold'
+              : 'text-foreground font-semibold'
+            : isMobileActive(item.matchPrefix)
+              ? 'text-primary font-semibold'
+              : 'text-muted-foreground'
+        "
       >
-        <component :is="item.icon" class="h-5 w-5" />
+        <div
+          v-if="item.isCenter"
+          class="flex items-center justify-center h-7 w-11 rounded-full transition-colors"
+          :class="isMobileActive(item.matchPrefix) ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground'"
+        >
+          <component :is="item.icon" class="h-4 w-4" />
+        </div>
+        <component v-else :is="item.icon" class="h-5 w-5" />
         <span>{{ item.label }}</span>
       </RouterLink>
       <button
         type="button"
-        class="flex flex-col items-center gap-1 px-3 py-1 rounded-md text-xs text-muted-foreground"
+        class="flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1 rounded-md text-[11px] text-muted-foreground whitespace-nowrap"
         @click="isMobileMenuOpen = true"
       >
         <Menu class="h-5 w-5" />
