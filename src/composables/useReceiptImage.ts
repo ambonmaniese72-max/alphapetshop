@@ -1,5 +1,6 @@
 import type { CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
 import { getBranchReceiptHeader } from '@/lib/branchReceipt'
+import { getAlphaNative } from '@/lib/nativeBtPrint'
 
 const formatIDR = (val: number) =>
   new Intl.NumberFormat('id-ID', {
@@ -135,6 +136,11 @@ export function useReceiptImage() {
     return canvas
   }
 
+  const getReceiptBase64 = (invoice: CompletedInvoice): string => {
+    const canvas = renderReceiptCanvas(invoice)
+    return canvas.toDataURL('image/png').split(',')[1] || ''
+  }
+
   const getReceiptBlob = (invoice: CompletedInvoice): Promise<Blob> => {
     return new Promise((resolve, reject) => {
       const canvas = renderReceiptCanvas(invoice)
@@ -145,22 +151,39 @@ export function useReceiptImage() {
     })
   }
 
-  const downloadReceiptImage = async (invoice: CompletedInvoice) => {
+  const downloadReceiptImage = async (invoice: CompletedInvoice): Promise<'native' | 'web'> => {
+    const fileName = `INV-${invoice.id.slice(0, 8).toUpperCase()}.png`
+    const native = getAlphaNative()
+    if (native) {
+      const base64 = getReceiptBase64(invoice)
+      await native.saveFile({ fileName, mimeType: 'image/png', base64 })
+      return 'native'
+    }
+
     const blob = await getReceiptBlob(invoice)
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `INV-${invoice.id.slice(0, 8).toUpperCase()}.png`
+    a.download = fileName
     a.click()
     URL.revokeObjectURL(url)
+    return 'web'
   }
 
   const shareReceiptImageToWhatsApp = async (invoice: CompletedInvoice): Promise<'shared' | 'copied'> => {
     const header = getBranchReceiptHeader(invoice.branch_id)
-    const blob = await getReceiptBlob(invoice)
     const fileName = `INV-${invoice.id.slice(0, 8).toUpperCase()}.png`
-    const file = new File([blob], fileName, { type: 'image/png' })
     const caption = `Struk pembayaran ${header.name} (${fileName}) - Total ${formatIDR(invoice.total)}. Terima kasih!`
+
+    const native = getAlphaNative()
+    if (native) {
+      const base64 = getReceiptBase64(invoice)
+      await native.shareFile({ fileName, mimeType: 'image/png', base64, text: caption, title: fileName })
+      return 'shared'
+    }
+
+    const blob = await getReceiptBlob(invoice)
+    const file = new File([blob], fileName, { type: 'image/png' })
 
     // HP / Browser yang mendukung share file langsung ke WhatsApp
     if (navigator.canShare && navigator.canShare({ files: [file] })) {

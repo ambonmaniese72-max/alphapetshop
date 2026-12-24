@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import type { CartItem } from '@/types/database'
 import { getBranchReceiptHeader } from '@/lib/branchReceipt'
 import { isAndroidDevice, buildRawBtIntentUrl } from '@/lib/escposReceipt'
 import { sendRawBtUrlViaWs } from '@/lib/rawbtWs'
 import { loadBranchLogo } from '@/lib/thermalLogo'
 import {
+  isNativeApp,
   isNativeBtAvailable,
   listPairedPrinters,
   savePrinterAddress,
@@ -65,14 +66,23 @@ const showIntentFallback = ref(false)
 const showBtPicker = ref(false)
 const btDevices = ref<BtDevice[]>([])
 const savedBtMac = ref(getSavedPrinterAddress())
+const isApk = ref(isNativeApp())
+const hasNativeBt = ref(isNativeBtAvailable())
+
+const refreshNativeFlags = () => {
+  isApk.value = isNativeApp()
+  hasNativeBt.value = isNativeBtAvailable()
+}
+
+onMounted(refreshNativeFlags)
 
 const receiptHeader = computed(() => getBranchReceiptHeader(props.invoice?.branch_id))
 const isAndroid = computed(() => isAndroidDevice())
-const useNativeBt = computed(() => isNativeBtAvailable())
 
 watch(
   () => props.invoice?.id,
   () => {
+    refreshNativeFlags()
     showIntentFallback.value = false
     showBtPicker.value = false
     notice.value = ''
@@ -102,7 +112,7 @@ const activeLogoUrl = computed(() => {
 
 const rawBtIntentUrl = computed(() => {
   void logoReady.value
-  if (!props.invoice || (!isAndroid.value && !useNativeBt.value)) return ''
+  if (!props.invoice || (!isAndroid.value && !hasNativeBt.value)) return ''
   try {
     return buildRawBtIntentUrl(props.invoice, props.invoice.cashier_name || 'kasir')
   } catch {
@@ -110,17 +120,12 @@ const rawBtIntentUrl = computed(() => {
   }
 })
 
-const decodeRawBtUrlToBytes = (url: string): Uint8Array => {
+const extractBase64FromRawBtUrl = (url: string): string => {
   const match = url.match(/base64,([^#;]+)/i)
   if (!match || !match[1]) {
     throw new Error('Data ESC/POS tidak valid untuk print Bluetooth.')
   }
-  const binary = atob(match[1].trim())
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i)
-  }
-  return bytes
+  return match[1].trim()
 }
 
 const showNotice = (msg: string, type: 'info' | 'error' = 'info', duration = 3000) => {
@@ -218,16 +223,31 @@ const buildDpWhatsAppUrl = (inv: CompletedInvoice) => {
   return waPhone ? `https://wa.me/${waPhone}?text=${text}` : `https://wa.me/?text=${text}`
 }
 
-const handleDownloadPdf = () => {
+const handleDownloadPdf = async () => {
   if (!props.invoice) return
-  downloadInvoicePdf(toReceiptData(props.invoice))
+  try {
+    const mode = await downloadInvoicePdf(toReceiptData(props.invoice))
+    showNotice(
+      mode === 'native' ? 'PDF tersimpan di folder Download.' : 'PDF berhasil diunduh.',
+      'info',
+      3500
+    )
+  } catch (err: any) {
+    showNotice(err?.message || 'Gagal menyimpan PDF.', 'error', 4500)
+  }
 }
 
 const handleDownloadImage = async () => {
   if (!props.invoice) return
   try {
-    await downloadReceiptImage(props.invoice)
-    showNotice('Gambar struk berhasil diunduh.', 'info', 2500)
+    const mode = await downloadReceiptImage(props.invoice)
+    showNotice(
+      mode === 'native'
+        ? 'Gambar struk tersimpan di Galeri (Pictures/AlphaPetshop).'
+        : 'Gambar struk berhasil diunduh.',
+      'info',
+      3500
+    )
   } catch (err: any) {
     showNotice(err?.message || 'Gagal mengunduh gambar struk.', 'error', 4000)
   }
@@ -264,6 +284,7 @@ const printReceipt = () => {
 }
 
 const openBtPicker = async () => {
+  refreshNativeFlags()
   try {
     btDevices.value = await listPairedPrinters()
     showBtPicker.value = true
@@ -286,9 +307,10 @@ const selectBtDevice = (device: BtDevice) => {
 
 const handlePrintClick = async () => {
   if (!props.invoice) return
+  refreshNativeFlags()
 
-  // 1. Jalur Native APK Android (Bluetooth SPP langsung, tanpa RawBT)
-  if (useNativeBt.value) {
+  // 1. Jalur Native APK Android (cek langsung saat diklik)
+  if (isNativeBtAvailable()) {
     if (!rawBtIntentUrl.value) {
       showNotice('Gagal menyiapkan data Print. Cek detail invoice.', 'error', 4500)
       return
@@ -296,8 +318,8 @@ const handlePrintClick = async () => {
     if (isPrinting.value) return
     isPrinting.value = true
     try {
-      const bytes = decodeRawBtUrlToBytes(rawBtIntentUrl.value)
-      await printEscPosNative(bytes)
+      const base64 = extractBase64FromRawBtUrl(rawBtIntentUrl.value)
+      await printEscPosNative(base64)
       savedBtMac.value = getSavedPrinterAddress()
       showNotice('Struk terkirim ke printer Bluetooth.', 'info', 2500)
     } catch (err: any) {
@@ -305,6 +327,12 @@ const handlePrintClick = async () => {
     } finally {
       isPrinting.value = false
     }
+    return
+  }
+
+  // Jangan jatuh ke RawBT WS kalau memang berjalan di dalam APK lama
+  if (isNativeApp()) {
+    showNotice('Plugin Bluetooth APK belum aktif. Install ulang APK versi terbaru.', 'error', 6000)
     return
   }
 
@@ -489,7 +517,7 @@ const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
           {{ notice }}
         </p>
 
-        <div v-if="useNativeBt" class="space-y-1.5 print:hidden">
+        <div v-if="hasNativeBt" class="space-y-1.5 print:hidden">
           <button
             type="button"
             class="flex w-full items-center justify-center gap-1 text-[11px] font-medium text-primary hover:underline"
@@ -513,7 +541,7 @@ const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
         </div>
 
         <a
-          v-if="!useNativeBt && isAndroid && showIntentFallback && rawBtIntentUrl"
+          v-if="!isApk && !hasNativeBt && isAndroid && showIntentFallback && rawBtIntentUrl"
           :href="rawBtIntentUrl"
           class="block text-center text-[11px] font-medium text-primary underline underline-offset-2 print:hidden"
           @click="handleRawBtLinkClick(rawBtIntentUrl, $event)"

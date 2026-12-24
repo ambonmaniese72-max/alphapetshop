@@ -1,6 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { getBranchReceiptHeader } from '@/lib/branchReceipt';
+import { getAlphaNative } from '@/lib/nativeBtPrint';
 
 export interface ReceiptItem {
   name: string;
@@ -33,7 +34,7 @@ const formatRupiah = (value: number): string => {
 };
 
 export function useReceiptPdf() {
-  const downloadInvoicePdf = (data: ReceiptData) => {
+  const downloadInvoicePdf = async (data: ReceiptData): Promise<'native' | 'web'> => {
     const header = getBranchReceiptHeader(data.branchId);
     const doc = new jsPDF({
       orientation: 'portrait',
@@ -145,7 +146,17 @@ export function useReceiptPdf() {
     doc.setTextColor(110);
     doc.text('Terima kasih atas kepercayaan Anda!', pageWidth / 2, finalY + 42, { align: 'center' });
 
-    doc.save(`${data.invoiceNumber}.pdf`);
+    const fileName = `${data.invoiceNumber}.pdf`;
+    const native = getAlphaNative();
+    if (native) {
+      const dataUri = doc.output('datauristring');
+      const base64 = dataUri.split(',')[1] || '';
+      await native.saveFile({ fileName, mimeType: 'application/pdf', base64 });
+      return 'native';
+    }
+
+    doc.save(fileName);
+    return 'web';
   };
 
   const buildWhatsAppUrl = (data: ReceiptData): string => {
