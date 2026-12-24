@@ -3,8 +3,7 @@ import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
 
-const APK_DOWNLOAD_URL =
-  'https://github.com/alphapetshopcenter/alphapetshop/releases/download/latest-apk/alpha-petshop-center.apk'
+const APK_DOWNLOAD_URL = '/downloads/alpha-petshop-center.apk'
 
 const router = useRouter()
 const route = useRoute()
@@ -149,8 +148,7 @@ async function handleSubmit() {
         <div class="mt-4 flex flex-col gap-2">
           <a
             :href="APK_DOWNLOAD_URL"
-            target="_blank"
-            rel="noopener noreferrer"
+            download="alpha-petshop-center.apk"
             class="w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700"
             @click="showApkPopup = false"
           >
