@@ -35,7 +35,7 @@ jobs:
       - name: Build web app
         run: npm run build
 
-      - name: Install Capacitor & Bluetooth Serial (CI only)
+      - name: Install Capacitor & Plugins (CI only)
         run: npm install --no-save @capacitor/core @capacitor/android @capacitor/cli cordova-plugin-bluetooth-serial
 
       - name: Add Android platform if missing
@@ -44,9 +44,14 @@ jobs:
             npx cap add android
           fi
 
-      - name: Ensure Bluetooth permissions in AndroidManifest
+      - name: Ensure Camera & Bluetooth permissions in AndroidManifest
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
+            sed -i '/<application/i \
+              <uses-permission android:name="android.permission.CAMERA" />\
+              <uses-feature android:name="android.hardware.camera" android:required="false" />' "$MANIFEST"
+          fi
           if ! grep -q "BLUETOOTH_CONNECT" "$MANIFEST"; then
             sed -i '/<application/i \
               <uses-permission android:name="android.permission.BLUETOOTH" />\
@@ -54,6 +59,52 @@ jobs:
               <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\
               <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />' "$MANIFEST"
           fi
+
+      - name: Request runtime Camera & Bluetooth permissions in MainActivity
+        run: |
+          MAIN_ACT=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
+          cat > "$MAIN_ACT" << 'EOF'
+          package id.alphapetshop.center;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class MainActivity extends BridgeActivity {
+              private static final int REQ_PERMISSIONS = 1001;
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  requestAppPermissions();
+              }
+
+              private void requestAppPermissions() {
+                  List<String> needed = new ArrayList<>();
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                      needed.add(Manifest.permission.CAMERA);
+                  }
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.BLUETOOTH_CONNECT);
+                      }
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(Manifest.permission.BLUETOOTH_SCAN);
+                      }
+                  }
+                  if (!needed.isEmpty()) {
+                      ActivityCompat.requestPermissions(this, needed.toArray(new String[0]), REQ_PERMISSIONS);
+                  }
+              }
+          }
+          EOF
+          sed -i 's/^          //' "$MAIN_ACT"
 
       - name: Sync Capacitor Android
         run: npx cap sync android
