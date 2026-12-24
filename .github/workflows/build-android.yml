@@ -11,6 +11,7 @@ permissions:
 jobs:
   build-android:
     runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]'
 
     steps:
       - name: Checkout repository
@@ -71,4 +72,4 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/downloads/alpha-petshop-center.apk
-          git diff --cached --quiet || (git commit -m "chore(android): update apk [skip ci]" && git push)
+          git diff --cached --quiet || (git commit -m "chore(android): update apk" && git push)
