@@ -116,6 +116,9 @@ jobs:
           EOF
           sed -i 's/^          //' "$MAIN_ACT"
 
+      - name: Remove old APK from dist before Capacitor sync
+        run: rm -rf dist/downloads android/app/src/main/assets/public/downloads
+
       - name: Sync Capacitor Android
         run: npx cap sync android
 
