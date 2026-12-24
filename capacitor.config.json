@@ -1,0 +1,9 @@
+{
+  "appId": "id.alphapetshop.center",
+  "appName": "Alpha Petshop Center",
+  "webDir": "dist",
+  "server": {
+    "url": "https://center.alphapetshop.id",
+    "cleartext": false
+  }
+}
