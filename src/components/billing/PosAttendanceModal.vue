@@ -1,24 +1,18 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { LogIn, LogOut, RefreshCw, X, UserCheck, Clock } from 'lucide-vue-next'
-import { supabase } from '@/lib/supabase'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import { useAuth } from '@/composables/useAuth'
+import {
+  autoClosePreviousAttendances,
+  fetchBranchAttendance,
+  saveAttendanceClock,
+  type StaffAttendanceOption,
+} from '@/composables/usePosAttendance'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import {
-  formatRole,
-  formatTime,
-  getWibToday,
-  type Attendance,
-} from '@/utils/employeeFormat'
-
-interface StaffRow {
-  id: string
-  name: string
-  role: string
-}
+import { formatRole, formatTime, getWibToday, type Attendance } from '@/utils/employeeFormat'
 
 const props = defineProps<{
   open: boolean
@@ -45,12 +39,13 @@ const loading = ref(false)
 const savingId = ref<string | null>(null)
 const modalError = ref('')
 const modalSuccess = ref('')
-const staffList = ref<StaffRow[]>([])
+const staffList = ref<StaffAttendanceOption[]>([])
 const attendances = ref<Attendance[]>([])
 const today = ref(getWibToday())
+let loadSeq = 0
+let dayCheckTimer: ReturnType<typeof setInterval> | null = null
 
-const getAtt = (empId: string) =>
-  attendances.value.find((a) => a.employee_id === empId)
+const getAtt = (empId: string) => attendances.value.find((a) => a.employee_id === empId)
 
 const sortedStaff = computed(() => {
   const myId = profile.value?.id
@@ -62,9 +57,7 @@ const sortedStaff = computed(() => {
   })
 })
 
-const presentCount = computed(
-  () => attendances.value.filter((a) => a.status === 'hadir').length
-)
+const presentCount = computed(() => attendances.value.filter((a) => a.status === 'hadir').length)
 
 const emitSummary = () => {
   const myId = profile.value?.id
@@ -77,37 +70,6 @@ const emitSummary = () => {
   })
 }
 
-const loadData = async () => {
-  today.value = getWibToday()
-  loading.value = true
-  modalError.value = ''
-  try {
-    const [empRes, attRes] = await Promise.all([
-      supabase
-        .from('employees')
-        .select('id, name, role')
-        .eq('branch_id', activeBranchId.value)
-        .eq('is_active', true)
-        .order('name', { ascending: true }),
-      supabase
-        .from('attendances')
-        .select('*')
-        .eq('branch_id', activeBranchId.value)
-        .eq('date', today.value),
-    ])
-    if (empRes.error) throw empRes.error
-    if (attRes.error) throw attRes.error
-    staffList.value = (empRes.data ?? []) as StaffRow[]
-    attendances.value = (attRes.data ?? []) as Attendance[]
-    emitSummary()
-  } catch (err) {
-    const raw = (err as { message?: string })?.message || 'Gagal memuat absensi.'
-    modalError.value = raw
-  } finally {
-    loading.value = false
-  }
-}
-
 const formatDbError = (err: unknown): string => {
   const msg = (err as { message?: string })?.message || 'Gagal menyimpan absensi.'
   if (/row-level security|permission|policy/i.test(msg)) {
@@ -116,53 +78,59 @@ const formatDbError = (err: unknown): string => {
   return msg
 }
 
-const clockAction = async (emp: StaffRow, action: 'in' | 'out') => {
+const loadData = async () => {
+  const seq = ++loadSeq
+  loading.value = true
+  modalError.value = ''
+  try {
+    const res = await fetchBranchAttendance(activeBranchId.value)
+    if (seq !== loadSeq) return
+    today.value = res.today
+    staffList.value = res.staff
+    attendances.value = res.attendances
+    if (res.autoClosedCount > 0) {
+      modalSuccess.value = `${res.autoClosedCount} absen sebelumnya yang belum pulang otomatis ditutup pukul 23:59 WIB.`
+    }
+    if (res.autoCloseError) {
+      modalError.value = `Auto-pulang hari sebelumnya terkendala: ${res.autoCloseError}`
+    }
+    emitSummary()
+  } catch (err) {
+    if (seq !== loadSeq) return
+    modalError.value = (err as { message?: string })?.message || 'Gagal memuat absensi.'
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
+}
+
+const clockAction = async (emp: StaffAttendanceOption, action: 'in' | 'out') => {
   if (savingId.value) return
   savingId.value = emp.id
   modalError.value = ''
   modalSuccess.value = ''
-  today.value = getWibToday()
-  const now = new Date().toISOString()
-  const existing = getAtt(emp.id)
 
   try {
-    if (action === 'in') {
-      if (existing) {
-        const { error } = await supabase
-          .from('attendances')
-          .update({ status: 'hadir', check_in: now })
-          .eq('id', existing.id)
-          .eq('branch_id', activeBranchId.value)
-        if (error) throw error
-      } else {
-        const { error } = await supabase.from('attendances').insert({
-          branch_id: activeBranchId.value,
-          employee_id: emp.id,
-          date: today.value,
-          status: 'hadir',
-          check_in: now,
-        })
-        if (error) throw error
-      }
-      modalSuccess.value = `${emp.name} absen masuk pukul ${formatTime(now)}.`
-    } else {
-      if (!existing?.check_in) return
-      const { error } = await supabase
-        .from('attendances')
-        .update({ check_out: now })
-        .eq('id', existing.id)
-        .eq('branch_id', activeBranchId.value)
-      if (error) throw error
-      modalSuccess.value = `${emp.name} absen pulang pukul ${formatTime(now)}.`
+    const activeToday = getWibToday()
+    if (activeToday !== today.value) {
+      await autoClosePreviousAttendances(activeBranchId.value, activeToday)
+      await loadData()
+      if (action === 'out') return
     }
 
-    const { data, error } = await supabase
-      .from('attendances')
-      .select('*')
-      .eq('branch_id', activeBranchId.value)
-      .eq('date', today.value)
-    if (error) throw error
-    attendances.value = (data ?? []) as Attendance[]
+    const existing = getAtt(emp.id)
+    const { timestamp, attendances: refreshed } = await saveAttendanceClock({
+      branchId: activeBranchId.value,
+      employeeId: emp.id,
+      existing,
+      action,
+      today: activeToday,
+    })
+    attendances.value = refreshed
+    today.value = activeToday
+    modalSuccess.value =
+      action === 'in'
+        ? `${emp.name} absen masuk pukul ${formatTime(timestamp)}.`
+        : `${emp.name} absen pulang pukul ${formatTime(timestamp)}.`
     emitSummary()
   } catch (err) {
     const msg = formatDbError(err)
@@ -207,6 +175,16 @@ watch([activeBranchId, () => profile.value?.id], () => {
 
 onMounted(() => {
   void loadData()
+  dayCheckTimer = setInterval(() => {
+    if (getWibToday() !== today.value) void loadData()
+  }, 60_000)
+})
+
+onUnmounted(() => {
+  if (dayCheckTimer) {
+    clearInterval(dayCheckTimer)
+    dayCheckTimer = null
+  }
 })
 </script>
 
@@ -231,23 +209,10 @@ onMounted(() => {
           </p>
         </div>
         <div class="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon"
-            class="h-8 w-8"
-            :disabled="loading"
-            aria-label="Muat ulang absensi"
-            @click="loadData"
-          >
+          <Button variant="ghost" size="icon" class="h-8 w-8" :disabled="loading" aria-label="Muat ulang absensi" @click="loadData">
             <RefreshCw class="h-4 w-4" :class="loading ? 'animate-spin' : ''" />
           </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            class="h-8 w-8"
-            aria-label="Tutup"
-            @click="emit('close')"
-          >
+          <Button variant="ghost" size="icon" class="h-8 w-8" aria-label="Tutup" @click="emit('close')">
             <X class="h-4 w-4" />
           </Button>
         </div>
@@ -259,16 +224,10 @@ onMounted(() => {
           <span class="font-semibold text-foreground">{{ presentCount }} / {{ staffList.length }} staf</span>
         </div>
 
-        <p
-          v-if="modalError"
-          class="text-xs rounded-md border border-destructive/30 bg-destructive/10 text-destructive px-3 py-2 break-words"
-        >
+        <p v-if="modalError" class="text-xs rounded-md border border-destructive/30 bg-destructive/10 text-destructive px-3 py-2 break-words">
           {{ modalError }}
         </p>
-        <p
-          v-if="modalSuccess"
-          class="text-xs rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-3 py-2"
-        >
+        <p v-if="modalSuccess" class="text-xs rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-3 py-2">
           {{ modalSuccess }}
         </p>
 
