@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase'
+import { cachedFetch, invalidateCache, setCache } from '@/lib/globalCache'
 import { getWibToday, type Attendance } from '@/utils/employeeFormat'
 
 export interface StaffAttendanceOption {
@@ -96,6 +97,10 @@ export const autoClosePreviousAttendances = async (
       closedCount += ids.length
     }
 
+    if (closedCount > 0) {
+      invalidateCache(`attendance:${branchId}:`)
+    }
+
     return { closedCount, error: null }
   } catch (err) {
     const msg = (err as { message?: string })?.message || 'Gagal auto-pulang absensi sebelumnya.'
@@ -104,32 +109,51 @@ export const autoClosePreviousAttendances = async (
 }
 
 export const fetchBranchAttendance = async (
-  branchId: string
+  branchId: string,
+  force = false
 ): Promise<BranchAttendanceData> => {
   const today = getWibToday()
-  const autoClose = await autoClosePreviousAttendances(branchId, today)
+  const autoCloseKey = `attendance:autoclose:${branchId}:${today}`
+  const autoClose = await cachedFetch(
+    autoCloseKey,
+    () => autoClosePreviousAttendances(branchId, today),
+    { staleMs: 15 * 60_000, force }
+  )
 
-  const [empRes, attRes] = await Promise.all([
-    supabase
-      .from('employees')
-      .select('id, name, role')
-      .eq('branch_id', branchId)
-      .eq('is_active', true)
-      .order('name', { ascending: true }),
-    supabase
-      .from('attendances')
-      .select('*')
-      .eq('branch_id', branchId)
-      .eq('date', today),
+  const [staff, attendances] = await Promise.all([
+    cachedFetch(
+      `employees:active:${branchId}`,
+      async () => {
+        const { data, error } = await supabase
+          .from('employees')
+          .select('id, name, role')
+          .eq('branch_id', branchId)
+          .eq('is_active', true)
+          .order('name', { ascending: true })
+        if (error) throw error
+        return (data ?? []) as StaffAttendanceOption[]
+      },
+      { staleMs: 3 * 60_000, force }
+    ),
+    cachedFetch(
+      `attendance:${branchId}:${today}`,
+      async () => {
+        const { data, error } = await supabase
+          .from('attendances')
+          .select('*')
+          .eq('branch_id', branchId)
+          .eq('date', today)
+        if (error) throw error
+        return (data ?? []) as Attendance[]
+      },
+      { staleMs: 30_000, force }
+    ),
   ])
-
-  if (empRes.error) throw empRes.error
-  if (attRes.error) throw attRes.error
 
   return {
     today,
-    staff: (empRes.data ?? []) as StaffAttendanceOption[],
-    attendances: (attRes.data ?? []) as Attendance[],
+    staff,
+    attendances,
     autoClosedCount: autoClose.closedCount,
     autoCloseError: autoClose.error,
   }
@@ -197,8 +221,11 @@ export const saveAttendanceClock = async (params: {
     .eq('date', today)
   if (error) throw error
 
+  const attendances = (data ?? []) as Attendance[]
+  setCache(`attendance:${branchId}:${today}`, attendances, 30_000)
+
   return {
     timestamp: now,
-    attendances: (data ?? []) as Attendance[],
+    attendances,
   }
 }
