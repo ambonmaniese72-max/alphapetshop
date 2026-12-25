@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { supabase } from '@/lib/supabase'
+import { cachedFetch, getCached, invalidateCache } from '@/lib/globalCache'
+import { useActiveBranch } from '@/composables/useActiveBranch'
 import { useI18n } from '@/composables/useI18n'
 import type { CashierShift } from '@/components/billing/CashierShiftModal.vue'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -45,6 +47,7 @@ interface CashMovementRow {
 interface JoinedInvoiceMeta {
   status: string
   customer_name: string | null
+  branch_id?: string
 }
 
 interface InvoicePaymentRow {
@@ -68,6 +71,8 @@ interface InvoiceSummaryRow {
 }
 
 const { locale } = useI18n()
+const { activeBranchId, activeBranch } = useActiveBranch()
+let fetchSeq = 0
 
 const toLocalDateStr = (d: Date) => {
   const y = d.getFullYear()
@@ -444,146 +449,242 @@ const showShiftBadgeLabel = (shiftId: string | null) => {
   return `#${shiftId.slice(0, 6).toUpperCase()}`
 }
 
-const fetchAll = async () => {
-  loading.value = true
+interface FinanceReportPayload {
+  payments: InvoicePaymentRow[]
+  voidInvoices: InvoiceSummaryRow[]
+  shifts: CashierShift[]
+  activeShift: CashierShift | null
+  movements: CashMovementRow[]
+  activeShiftCashSales: number
+  activeShiftCashDeposit: number
+  activeShiftNonCashSales: number
+  activeShiftDepositTotal: number
+  activeShiftSettlementTotal: number
+  activeShiftTxCount: number
+  activeShiftCashIn: number
+  activeShiftCashOut: number
+}
+
+const resetReportState = () => {
+  payments.value = []
+  voidInvoices.value = []
+  shifts.value = []
+  movements.value = []
+  activeShift.value = null
+  activeShiftCashSales.value = 0
+  activeShiftCashDeposit.value = 0
+  activeShiftNonCashSales.value = 0
+  activeShiftDepositTotal.value = 0
+  activeShiftSettlementTotal.value = 0
+  activeShiftTxCount.value = 0
+  activeShiftCashIn.value = 0
+  activeShiftCashOut.value = 0
+}
+
+const applyReportData = (data: FinanceReportPayload, isBackground = false) => {
+  payments.value = data.payments
+  voidInvoices.value = data.voidInvoices
+  shifts.value = data.shifts
+  movements.value = data.movements
+  activeShift.value = data.activeShift
+  activeShiftCashSales.value = data.activeShiftCashSales
+  activeShiftCashDeposit.value = data.activeShiftCashDeposit
+  activeShiftNonCashSales.value = data.activeShiftNonCashSales
+  activeShiftDepositTotal.value = data.activeShiftDepositTotal
+  activeShiftSettlementTotal.value = data.activeShiftSettlementTotal
+  activeShiftTxCount.value = data.activeShiftTxCount
+  activeShiftCashIn.value = data.activeShiftCashIn
+  activeShiftCashOut.value = data.activeShiftCashOut
+  if (data.activeShift && !isBackground) {
+    recordedBy.value = data.activeShift.opened_by || 'Kasir'
+  }
+}
+
+const fetchAll = async (force = false) => {
+  const seq = ++fetchSeq
+  const branch = activeBranchId.value
+  const from = dateFrom.value
+  const to = dateTo.value
+  const startIso = startOfLocalDayIso(from)
+  const endIso = endOfLocalDayIso(to)
+  const cacheKey = `finance:${branch}:report:${from}_${to}`
+  const hasCache = !force && Boolean(getCached<FinanceReportPayload>(cacheKey))
+
+  if (!hasCache) loading.value = true
   errorMsg.value = ''
-  const errs: string[] = []
-  const startIso = startOfLocalDayIso(dateFrom.value)
-  const endIso = endOfLocalDayIso(dateTo.value)
 
   try {
-    const [payRes, voidRes, shiftsRes, activeShiftRes, movRes] = await Promise.all([
-      supabase
-        .from('invoice_payments')
-        .select('id, invoice_id, payment_type, payment_method, amount, created_by, created_at, invoices!inner(status, customer_name)')
-        .neq('invoices.status', 'void')
-        .gte('created_at', startIso)
-        .lte('created_at', endIso)
-        .order('created_at', { ascending: false })
-        .limit(500),
-      supabase
-        .from('invoices')
-        .select('id, total_amount, payment_method, status, paid_at, created_at')
-        .eq('status', 'void')
-        .gte('created_at', startIso)
-        .lte('created_at', endIso)
-        .limit(200),
-      supabase
-        .from('cashier_shifts')
-        .select('*')
-        .gte('opened_at', startIso)
-        .lte('opened_at', endIso)
-        .order('opened_at', { ascending: false })
-        .limit(100),
-      supabase
-        .from('cashier_shifts')
-        .select('*')
-        .eq('status', 'open')
-        .order('opened_at', { ascending: false })
-        .limit(1)
-        .maybeSingle(),
-      supabase
-        .from('cashier_cash_movements')
-        .select('*')
-        .gte('occurred_at', startIso)
-        .lte('occurred_at', endIso)
-        .order('occurred_at', { ascending: false })
-        .limit(300),
-    ])
+    const data = await cachedFetch<FinanceReportPayload>(
+      cacheKey,
+      async () => {
+        const errs: string[] = []
+        const [payRes, voidRes, shiftsRes, activeShiftRes, movRes] = await Promise.all([
+          supabase
+            .from('invoice_payments')
+            .select('id, invoice_id, payment_type, payment_method, amount, created_by, created_at, invoices!inner(status, customer_name, branch_id)')
+            .eq('branch_id', branch)
+            .eq('invoices.branch_id', branch)
+            .neq('invoices.status', 'void')
+            .gte('created_at', startIso)
+            .lte('created_at', endIso)
+            .order('created_at', { ascending: false })
+            .limit(500),
+          supabase
+            .from('invoices')
+            .select('id, total_amount, payment_method, status, paid_at, created_at')
+            .eq('branch_id', branch)
+            .eq('status', 'void')
+            .gte('created_at', startIso)
+            .lte('created_at', endIso)
+            .limit(200),
+          supabase
+            .from('cashier_shifts')
+            .select('*')
+            .eq('branch_id', branch)
+            .gte('opened_at', startIso)
+            .lte('opened_at', endIso)
+            .order('opened_at', { ascending: false })
+            .limit(100),
+          supabase
+            .from('cashier_shifts')
+            .select('*')
+            .eq('branch_id', branch)
+            .eq('status', 'open')
+            .order('opened_at', { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+          supabase
+            .from('cashier_cash_movements')
+            .select('*')
+            .eq('branch_id', branch)
+            .gte('occurred_at', startIso)
+            .lte('occurred_at', endIso)
+            .order('occurred_at', { ascending: false })
+            .limit(300),
+        ])
 
-    if (payRes.error) errs.push(`Payments: ${payRes.error.message}`)
-    else payments.value = (payRes.data ?? []) as InvoicePaymentRow[]
+        if (payRes.error) errs.push(`Payments: ${payRes.error.message}`)
+        if (voidRes.error) errs.push(`Invoices (void): ${voidRes.error.message}`)
+        if (shiftsRes.error) errs.push(`Shifts: ${shiftsRes.error.message}`)
+        if (activeShiftRes.error) errs.push(`Active shift: ${activeShiftRes.error.message}`)
+        if (movRes.error) errs.push(`Cash drawer: ${movRes.error.message}`)
 
-    if (voidRes.error) errs.push(`Invoices (void): ${voidRes.error.message}`)
-    else voidInvoices.value = (voidRes.data ?? []) as InvoiceSummaryRow[]
+        const shift = activeShiftRes.error
+          ? null
+          : ((activeShiftRes.data as CashierShift | null) ?? null)
 
-    if (shiftsRes.error) errs.push(`Shifts: ${shiftsRes.error.message}`)
-    else shifts.value = (shiftsRes.data ?? []) as CashierShift[]
+        let liveCashSales = 0
+        let liveCashDeposit = 0
+        let liveNonCashSales = 0
+        let liveDepositTotal = 0
+        let liveSettlementTotal = 0
+        let liveTxCount = 0
+        let liveCashIn = 0
+        let liveCashOut = 0
 
-    if (activeShiftRes.error) {
-      errs.push(`Active shift: ${activeShiftRes.error.message}`)
-      activeShift.value = null
-    } else {
-      activeShift.value = (activeShiftRes.data as CashierShift | null) ?? null
-    }
+        if (shift) {
+          const [livePayRes, liveMovRes] = await Promise.all([
+            supabase
+              .from('invoice_payments')
+              .select('amount, payment_method, payment_type, invoices!inner(status, branch_id)')
+              .eq('branch_id', branch)
+              .eq('invoices.branch_id', branch)
+              .neq('invoices.status', 'void')
+              .gte('created_at', shift.opened_at),
+            supabase
+              .from('cashier_cash_movements')
+              .select('movement_type, amount')
+              .eq('shift_id', shift.id)
+              .eq('branch_id', branch),
+          ])
 
-    if (movRes.error) errs.push(`Cash drawer: ${movRes.error.message}`)
-    else movements.value = (movRes.data ?? []) as CashMovementRow[]
-
-    if (activeShift.value) {
-      recordedBy.value = activeShift.value.opened_by || 'Kasir'
-      const [livePayRes, liveMovRes] = await Promise.all([
-        supabase
-          .from('invoice_payments')
-          .select('amount, payment_method, payment_type, invoices!inner(status)')
-          .neq('invoices.status', 'void')
-          .gte('created_at', activeShift.value.opened_at),
-        supabase
-          .from('cashier_cash_movements')
-          .select('movement_type, amount')
-          .eq('shift_id', activeShift.value.id),
-      ])
-
-      if (livePayRes.error) {
-        errs.push(`Live shift sales: ${livePayRes.error.message}`)
-      } else {
-        let c = 0
-        let cDp = 0
-        let nc = 0
-        let dpAll = 0
-        let setAll = 0
-        for (const p of livePayRes.data ?? []) {
-          const amt = Number(p.amount || 0)
-          const method = String(p.payment_method || '').toLowerCase()
-          if (method === 'cash') {
-            c += amt
-            if (p.payment_type === 'deposit') cDp += amt
+          if (livePayRes.error) {
+            errs.push(`Live shift sales: ${livePayRes.error.message}`)
           } else {
-            nc += amt
+            for (const p of livePayRes.data ?? []) {
+              const amt = Number(p.amount || 0)
+              const method = String(p.payment_method || '').toLowerCase()
+              if (method === 'cash') {
+                liveCashSales += amt
+                if (p.payment_type === 'deposit') liveCashDeposit += amt
+              } else {
+                liveNonCashSales += amt
+              }
+              if (p.payment_type === 'deposit') liveDepositTotal += amt
+              else if (p.payment_type === 'settlement') liveSettlementTotal += amt
+            }
+            liveTxCount = (livePayRes.data ?? []).length
           }
-          if (p.payment_type === 'deposit') dpAll += amt
-          else if (p.payment_type === 'settlement') setAll += amt
-        }
-        activeShiftCashSales.value = c
-        activeShiftCashDeposit.value = cDp
-        activeShiftNonCashSales.value = nc
-        activeShiftDepositTotal.value = dpAll
-        activeShiftSettlementTotal.value = setAll
-        activeShiftTxCount.value = (livePayRes.data ?? []).length
-      }
 
-      if (liveMovRes.error) {
-        errs.push(`Live shift drawer: ${liveMovRes.error.message}`)
-      } else {
-        let cIn = 0
-        let cOut = 0
-        for (const m of liveMovRes.data ?? []) {
-          const amt = Number(m.amount || 0)
-          if (m.movement_type === 'cash_in') cIn += amt
-          else if (m.movement_type === 'cash_out') cOut += amt
+          if (liveMovRes.error) {
+            errs.push(`Live shift drawer: ${liveMovRes.error.message}`)
+          } else {
+            for (const m of liveMovRes.data ?? []) {
+              const amt = Number(m.amount || 0)
+              if (m.movement_type === 'cash_in') liveCashIn += amt
+              else if (m.movement_type === 'cash_out') liveCashOut += amt
+            }
+          }
         }
-        activeShiftCashIn.value = cIn
-        activeShiftCashOut.value = cOut
-      }
-    } else {
-      activeShiftCashSales.value = 0
-      activeShiftCashDeposit.value = 0
-      activeShiftNonCashSales.value = 0
-      activeShiftDepositTotal.value = 0
-      activeShiftSettlementTotal.value = 0
-      activeShiftTxCount.value = 0
-      activeShiftCashIn.value = 0
-      activeShiftCashOut.value = 0
-    }
 
-    if (errs.length > 0) {
-      errorMsg.value = errs.join(' | ')
-    }
+        if (errs.length > 0) {
+          throw new Error(errs.join(' | '))
+        }
+
+        return {
+          payments: (payRes.data ?? []) as InvoicePaymentRow[],
+          voidInvoices: (voidRes.data ?? []) as InvoiceSummaryRow[],
+          shifts: (shiftsRes.data ?? []) as CashierShift[],
+          activeShift: shift,
+          movements: (movRes.data ?? []) as CashMovementRow[],
+          activeShiftCashSales: liveCashSales,
+          activeShiftCashDeposit: liveCashDeposit,
+          activeShiftNonCashSales: liveNonCashSales,
+          activeShiftDepositTotal: liveDepositTotal,
+          activeShiftSettlementTotal: liveSettlementTotal,
+          activeShiftTxCount: liveTxCount,
+          activeShiftCashIn: liveCashIn,
+          activeShiftCashOut: liveCashOut,
+        }
+      },
+      {
+        staleMs: 30_000,
+        force,
+        onBackgroundUpdate: (fresh: FinanceReportPayload) => {
+          if (
+            seq !== fetchSeq ||
+            branch !== activeBranchId.value ||
+            from !== dateFrom.value ||
+            to !== dateTo.value
+          ) return
+          applyReportData(fresh, true)
+        },
+      }
+    )
+
+    if (
+      seq !== fetchSeq ||
+      branch !== activeBranchId.value ||
+      from !== dateFrom.value ||
+      to !== dateTo.value
+    ) return
+    applyReportData(data, false)
   } catch (err: any) {
+    if (
+      seq !== fetchSeq ||
+      branch !== activeBranchId.value ||
+      from !== dateFrom.value ||
+      to !== dateTo.value
+    ) return
     errorMsg.value = err.message || 'Gagal memuat data keuangan.'
   } finally {
-    loading.value = false
+    if (seq === fetchSeq) loading.value = false
   }
+}
+
+const refreshAll = () => {
+  invalidateCache(`finance:${activeBranchId.value}:`)
+  return fetchAll(true)
 }
 
 const applyPreset = (preset: 'today' | '7d' | '30d') => {
@@ -616,9 +717,11 @@ const handleAddMovement = async () => {
     return
   }
 
+  const branch = activeBranchId.value
   savingMovement.value = true
   try {
     const { error } = await supabase.from('cashier_cash_movements').insert({
+      branch_id: branch,
       shift_id: activeShift.value?.id ?? null,
       movement_type: movementType.value,
       category: movementCategory.value,
@@ -628,10 +731,12 @@ const handleAddMovement = async () => {
       occurred_at: new Date().toISOString(),
     })
     if (error) throw error
+    invalidateCache(`finance:${branch}:`)
+    if (branch !== activeBranchId.value) return
     movementAmount.value = 0
     movementDescription.value = ''
     successMsg.value = text.value.saveSuccess
-    await fetchAll()
+    await fetchAll(true)
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal menyimpan catatan Kas Kasir.'
   } finally {
@@ -643,14 +748,21 @@ const handleDeleteMovement = async (row: CashMovementRow) => {
   if (!window.confirm(`${text.value.deleteConfirm}\n\n${row.description} (${formatRp(row.amount)})`)) {
     return
   }
+  const branch = activeBranchId.value
   deletingId.value = row.id
   errorMsg.value = ''
   successMsg.value = ''
   try {
-    const { error } = await supabase.from('cashier_cash_movements').delete().eq('id', row.id)
+    const { error } = await supabase
+      .from('cashier_cash_movements')
+      .delete()
+      .eq('id', row.id)
+      .eq('branch_id', branch)
     if (error) throw error
+    invalidateCache(`finance:${branch}:`)
+    if (branch !== activeBranchId.value) return
     successMsg.value = text.value.deleteSuccess
-    await fetchAll()
+    await fetchAll(true)
   } catch (err: any) {
     errorMsg.value = err.message || 'Gagal menghapus catatan Kas Kasir.'
   } finally {
@@ -662,7 +774,17 @@ const openCashDrawerForm = () => {
   activeTab.value = 'cash_drawer'
 }
 
-onMounted(fetchAll)
+watch(activeBranchId, (newBranch) => {
+  errorMsg.value = ''
+  successMsg.value = ''
+  recordedBy.value = 'Kasir'
+  if (!getCached<FinanceReportPayload>(`finance:${newBranch}:report:${dateFrom.value}_${dateTo.value}`)) {
+    resetReportState()
+  }
+  fetchAll()
+})
+
+onMounted(() => fetchAll())
 </script>
 
 <template>
@@ -690,7 +812,9 @@ onMounted(fetchAll)
     <!-- Header -->
     <div>
       <h1 class="text-2xl font-semibold tracking-tight">{{ text.title }}</h1>
-      <p class="text-sm text-muted-foreground">{{ text.subtitle }}</p>
+      <p class="text-sm text-muted-foreground">
+        {{ text.subtitle }} — Outlet: <strong class="text-foreground">{{ activeBranch.name }}</strong>
+      </p>
     </div>
 
     <!-- Tabs & Date Controls Toolbar -->
@@ -748,7 +872,7 @@ onMounted(fetchAll)
           <span class="text-xs text-muted-foreground">-</span>
           <Input v-model="dateTo" type="date" class="w-[132px] h-8 text-xs" @change="onDateChange" />
         </div>
-        <Button variant="outline" size="sm" class="gap-1.5 h-8 shrink-0 whitespace-nowrap" :disabled="loading" @click="fetchAll">
+        <Button variant="outline" size="sm" class="gap-1.5 h-8 shrink-0 whitespace-nowrap" :disabled="loading" @click="refreshAll()">
           <RefreshCw class="h-3.5 w-3.5" :class="loading ? 'animate-spin' : ''" />
           <span>{{ text.refresh }}</span>
         </Button>

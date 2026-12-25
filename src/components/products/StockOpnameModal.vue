@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { supabase } from '@/lib/supabase'
+import { invalidateCache } from '@/lib/globalCache'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import type { RetailProduct, ClinicMedicine } from '@/types/database'
 import { Button } from '@/components/ui/button'
@@ -70,6 +71,7 @@ const submitOpname = async () => {
     return
   }
 
+  const branch = activeBranchId.value
   saving.value = true
   try {
     const { error } = await supabase.rpc('adjust_single_stock', {
@@ -79,10 +81,11 @@ const submitOpname = async () => {
       p_movement_type: movementType.value,
       p_reference_note: note.value.trim() || null,
       p_created_by: operatorName.value.trim() || 'staff',
-      p_branch_id: activeBranchId.value,
+      p_branch_id: branch,
     })
     if (error) throw error
 
+    invalidateCache(`products:${branch}:catalog`)
     emit('saved', `Stok "${props.item.name}" diperbarui (${stockBefore.value} -> ${newStock} ${unitLabel.value}).`)
     emit('close')
   } catch (err: any) {

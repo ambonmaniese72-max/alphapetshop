@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { supabase } from '@/lib/supabase'
+import { cachedFetch, getCached, invalidateCache } from '@/lib/globalCache'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import type { ClinicMedicine, RetailProduct, ServiceItem } from '@/types/database'
 import ProductCatalogTable from '@/components/products/ProductCatalogTable.vue'
@@ -89,68 +90,139 @@ watch([activeTab, stockFilter, searchQuery], () => {
   visibleCount.value = PAGE_SIZE
 })
 
-const fetchMeta = async () => {
+interface ProductsCatalogCache {
+  retailProducts: RetailProduct[]
+  clinicMedicines: ClinicMedicine[]
+  services: ServiceItem[]
+}
+
+interface ProductsMetaCache {
+  hasDraftSession: boolean
+  activeCashierName: string
+}
+
+const fetchMeta = async (force = false) => {
   const seq = ++metaSeq
   const branch = activeBranchId.value
-  const [draftRes, shiftRes] = await Promise.all([
-    supabase
-      .from('stock_opname_sessions')
-      .select('id')
-      .eq('branch_id', branch)
-      .eq('status', 'draft')
-      .limit(1)
-      .maybeSingle(),
-    supabase
-      .from('cashier_shifts')
-      .select('opened_by')
-      .eq('branch_id', branch)
-      .eq('status', 'open')
-      .order('opened_at', { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-  ])
-  if (seq !== metaSeq || branch !== activeBranchId.value) return
-  if (!draftRes.error) hasDraftSession.value = Boolean(draftRes.data?.id)
-  if (!shiftRes.error) {
-    activeCashierName.value = shiftRes.data?.opened_by || 'staff'
+  const cacheKey = `products:${branch}:meta`
+  try {
+    const data = await cachedFetch<ProductsMetaCache>(
+      cacheKey,
+      async () => {
+        const [draftRes, shiftRes] = await Promise.all([
+          supabase
+            .from('stock_opname_sessions')
+            .select('id')
+            .eq('branch_id', branch)
+            .eq('status', 'draft')
+            .limit(1)
+            .maybeSingle(),
+          supabase
+            .from('cashier_shifts')
+            .select('opened_by')
+            .eq('branch_id', branch)
+            .eq('status', 'open')
+            .order('opened_at', { ascending: false })
+            .limit(1)
+            .maybeSingle(),
+        ])
+        if (draftRes.error) throw draftRes.error
+        if (shiftRes.error) throw shiftRes.error
+        return {
+          hasDraftSession: Boolean(draftRes.data?.id),
+          activeCashierName: shiftRes.data?.opened_by || 'staff',
+        }
+      },
+      {
+        staleMs: 30_000,
+        force,
+        onBackgroundUpdate: (fresh: ProductsMetaCache) => {
+          if (seq !== metaSeq || branch !== activeBranchId.value) return
+          hasDraftSession.value = fresh.hasDraftSession
+          activeCashierName.value = fresh.activeCashierName
+        },
+      }
+    )
+    if (seq !== metaSeq || branch !== activeBranchId.value) return
+    hasDraftSession.value = data.hasDraftSession
+    activeCashierName.value = data.activeCashierName
+  } catch {
+    // Pertahankan nilai meta sebelumnya bila fetch gagal
   }
 }
 
-const fetchAll = async () => {
+const fetchAll = async (force = false, bumpHistory = false) => {
   const seq = ++fetchSeq
   const branch = activeBranchId.value
-  loading.value = true
+  const cacheKey = `products:${branch}:catalog`
+  const hasCache = !force && Boolean(getCached<ProductsCatalogCache>(cacheKey))
+  if (!hasCache) loading.value = true
   errorMsg.value = null
   try {
-    const [rRes, mRes, sRes] = await Promise.all([
-      supabase
-        .from('retail_products')
-        .select('*')
-        .eq('branch_id', branch)
-        .order('name'),
-      supabase
-        .from('clinic_medicines')
-        .select('*')
-        .eq('branch_id', branch)
-        .order('name'),
-      supabase.from('services').select('*').eq('branch_id', branch).order('name'),
-    ])
-    if (seq !== fetchSeq) return
-    if (rRes.error) throw rRes.error
-    if (mRes.error) throw mRes.error
-    if (sRes.error) throw sRes.error
-    retailProducts.value = (rRes.data ?? []) as RetailProduct[]
-    clinicMedicines.value = (mRes.data ?? []) as ClinicMedicine[]
-    services.value = (sRes.data ?? []) as ServiceItem[]
-    await fetchMeta()
-    if (seq !== fetchSeq) return
-    historyRefreshKey.value += 1
+    const data = await cachedFetch<ProductsCatalogCache>(
+      cacheKey,
+      async () => {
+        const [rRes, mRes, sRes] = await Promise.all([
+          supabase
+            .from('retail_products')
+            .select('*')
+            .eq('branch_id', branch)
+            .order('name'),
+          supabase
+            .from('clinic_medicines')
+            .select('*')
+            .eq('branch_id', branch)
+            .order('name'),
+          supabase.from('services').select('*').eq('branch_id', branch).order('name'),
+        ])
+        if (rRes.error) throw rRes.error
+        if (mRes.error) throw mRes.error
+        if (sRes.error) throw sRes.error
+        return {
+          retailProducts: (rRes.data ?? []) as RetailProduct[],
+          clinicMedicines: (mRes.data ?? []) as ClinicMedicine[],
+          services: (sRes.data ?? []) as ServiceItem[],
+        }
+      },
+      {
+        staleMs: 60_000,
+        force,
+        onBackgroundUpdate: (fresh: ProductsCatalogCache) => {
+          if (seq !== fetchSeq || branch !== activeBranchId.value) return
+          retailProducts.value = fresh.retailProducts
+          clinicMedicines.value = fresh.clinicMedicines
+          services.value = fresh.services
+        },
+      }
+    )
+    if (seq !== fetchSeq || branch !== activeBranchId.value) return
+    retailProducts.value = data.retailProducts
+    clinicMedicines.value = data.clinicMedicines
+    services.value = data.services
+    await fetchMeta(force)
+    if (seq !== fetchSeq || branch !== activeBranchId.value) return
+    if (bumpHistory) historyRefreshKey.value += 1
   } catch (err: any) {
-    if (seq !== fetchSeq) return
+    if (seq !== fetchSeq || branch !== activeBranchId.value) return
     errorMsg.value = err?.message || 'Gagal memuat data'
   } finally {
     if (seq === fetchSeq) loading.value = false
   }
+}
+
+const refreshCatalog = (bumpHistory = false) => {
+  invalidateCache(`products:${activeBranchId.value}:catalog`)
+  return fetchAll(true, bumpHistory)
+}
+
+const refreshMeta = () => {
+  invalidateCache(`products:${activeBranchId.value}:meta`)
+  return fetchMeta(true)
+}
+
+const refreshAfterOpname = () => {
+  invalidateCache(`products:${activeBranchId.value}:`)
+  return fetchAll(true, true)
 }
 
 const matchesStock = (stock: number, minStock: number) => {
@@ -294,9 +366,10 @@ const linkUnregisteredBarcode = async (targetKey: string) => {
   try {
     const { error } = await supabase.from(table).update({ barcode: code }).eq('id', entry.id).eq('branch_id', branch)
     if (error) throw error
+    invalidateCache(`products:${branch}:catalog`)
     if (branch !== activeBranchId.value) return
     unregisteredBarcode.value = null
-    await fetchAll()
+    await fetchAll(true)
     setTab(entry.item_type)
     stockFilter.value = 'all'
     searchQuery.value = code
@@ -313,6 +386,7 @@ const linkUnregisteredBarcode = async (targetKey: string) => {
 const deleteItem = async (id: string) => {
   if (activeTab.value === 'history') return
   if (!confirm('Hapus item ini?')) return
+  const branch = activeBranchId.value
   errorMsg.value = null
   try {
     const table =
@@ -325,9 +399,11 @@ const deleteItem = async (id: string) => {
       .from(table)
       .delete()
       .eq('id', id)
-      .eq('branch_id', activeBranchId.value)
+      .eq('branch_id', branch)
     if (error) throw error
-    await fetchAll()
+    invalidateCache(`products:${branch}:catalog`)
+    if (branch !== activeBranchId.value) return
+    await fetchAll(true)
   } catch (err: any) {
     errorMsg.value = err?.message || 'Gagal menghapus item'
   }
@@ -344,7 +420,7 @@ const handleExportCsv = () => {
   })
 }
 
-watch(activeBranchId, () => {
+watch(activeBranchId, (newBranch) => {
   showFormModal.value = false
   showOpnameModal.value = false
   showSessionModal.value = false
@@ -352,15 +428,22 @@ watch(activeBranchId, () => {
   unregisteredBarcode.value = null
   editingItem.value = null
   opnameItem.value = null
-  hasDraftSession.value = false
-  activeCashierName.value = 'staff'
+  if (!getCached<ProductsCatalogCache>(`products:${newBranch}:catalog`)) {
+    retailProducts.value = []
+    clinicMedicines.value = []
+    services.value = []
+  }
+  if (!getCached<ProductsMetaCache>(`products:${newBranch}:meta`)) {
+    hasDraftSession.value = false
+    activeCashierName.value = 'staff'
+  }
   stockFilter.value = 'all'
   searchQuery.value = ''
   visibleCount.value = PAGE_SIZE
-  fetchAll()
+  fetchAll(false, true)
 })
 
-onMounted(fetchAll)
+onMounted(() => fetchAll())
 </script>
 
 <template>
@@ -553,7 +636,7 @@ onMounted(fetchAll)
       :active-tab="formActiveTab"
       :editing-item="editingItem"
       @close="showFormModal = false"
-      @saved="fetchAll"
+      @saved="refreshCatalog()"
       @error="(m) => (errorMsg = m)"
     />
 
@@ -566,7 +649,7 @@ onMounted(fetchAll)
       @saved="
         (msg) => {
           showSuccess(msg)
-          fetchAll()
+          refreshCatalog(true)
         }
       "
       @error="(m) => (errorMsg = m)"
@@ -578,12 +661,12 @@ onMounted(fetchAll)
       :clinic-medicines="clinicMedicines"
       :default-operator="activeCashierName"
       @close="showSessionModal = false"
-      @catalog-updated="fetchAll"
-      @draft-changed="fetchMeta"
+      @catalog-updated="refreshCatalog()"
+      @draft-changed="refreshMeta()"
       @finalized="
         (msg) => {
           showSuccess(msg)
-          fetchAll()
+          refreshAfterOpname()
           setTab('history')
         }
       "

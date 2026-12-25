@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Search, UserPlus, X } from 'lucide-vue-next'
 import { supabase } from '@/lib/supabase'
+import { cachedFetch, getCached, invalidateCache } from '@/lib/globalCache'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import OwnerCard from '@/components/clients/OwnerCard.vue'
 import OwnerFormModal from '@/components/clients/OwnerFormModal.vue'
@@ -55,31 +56,56 @@ const formatSaveError = (err: unknown, fallback: string) => {
   return msg || fallback
 }
 
-const fetchAll = async () => {
+interface ClientsCacheData {
+  owners: OwnerRow[]
+  pets: PetRow[]
+}
+
+const fetchAll = async (force = false) => {
   const seq = ++fetchSeq
   const branch = activeBranchId.value
-  loading.value = true
+  const cacheKey = `clients:${branch}:all`
+  const hasCache = !force && Boolean(getCached<ClientsCacheData>(cacheKey))
+  if (!hasCache) loading.value = true
   errorMsg.value = null
   try {
-    const [oRes, pRes] = await Promise.all([
-      supabase
-        .from('owners')
-        .select('*')
-        .eq('branch_id', branch)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('pets')
-        .select('*')
-        .eq('branch_id', branch)
-        .order('created_at', { ascending: false }),
-    ])
-    if (seq !== fetchSeq) return
-    if (oRes.error) throw oRes.error
-    if (pRes.error) throw pRes.error
-    owners.value = (oRes.data ?? []) as OwnerRow[]
-    pets.value = (pRes.data ?? []) as PetRow[]
+    const data = await cachedFetch<ClientsCacheData>(
+      cacheKey,
+      async () => {
+        const [oRes, pRes] = await Promise.all([
+          supabase
+            .from('owners')
+            .select('*')
+            .eq('branch_id', branch)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('pets')
+            .select('*')
+            .eq('branch_id', branch)
+            .order('created_at', { ascending: false }),
+        ])
+        if (oRes.error) throw oRes.error
+        if (pRes.error) throw pRes.error
+        return {
+          owners: (oRes.data ?? []) as OwnerRow[],
+          pets: (pRes.data ?? []) as PetRow[],
+        }
+      },
+      {
+        staleMs: 60_000,
+        force,
+        onBackgroundUpdate: (fresh: ClientsCacheData) => {
+          if (seq !== fetchSeq || branch !== activeBranchId.value) return
+          owners.value = fresh.owners
+          pets.value = fresh.pets
+        },
+      }
+    )
+    if (seq !== fetchSeq || branch !== activeBranchId.value) return
+    owners.value = data.owners
+    pets.value = data.pets
   } catch (err) {
-    if (seq !== fetchSeq) return
+    if (seq !== fetchSeq || branch !== activeBranchId.value) return
     errorMsg.value =
       (err as { message?: string })?.message || 'Failed to load clients & pets'
   } finally {
@@ -156,6 +182,7 @@ const openAddPet = (ownerId: string) => {
 }
 
 const handleSaveOwner = async (payload: OwnerPayload) => {
+  const branch = activeBranchId.value
   saving.value = true
   errorMsg.value = null
   try {
@@ -164,20 +191,22 @@ const handleSaveOwner = async (payload: OwnerPayload) => {
         .from('owners')
         .update(payload)
         .eq('id', editingOwner.value.id)
-        .eq('branch_id', activeBranchId.value)
+        .eq('branch_id', branch)
       if (error) throw error
       showSuccess('Data pelanggan berhasil diperbarui.')
     } else {
       const { error } = await supabase.from('owners').insert({
         ...payload,
-        branch_id: activeBranchId.value,
+        branch_id: branch,
       })
       if (error) throw error
       showSuccess('Pelanggan baru berhasil ditambahkan.')
     }
+    invalidateCache(`clients:${branch}:`)
+    if (branch !== activeBranchId.value) return
     showOwnerModal.value = false
     editingOwner.value = null
-    await fetchAll()
+    await fetchAll(true)
   } catch (err) {
     errorMsg.value = formatSaveError(err, 'Failed to save owner')
   } finally {
@@ -186,17 +215,20 @@ const handleSaveOwner = async (payload: OwnerPayload) => {
 }
 
 const handleSavePet = async (payload: PetPayload) => {
+  const branch = activeBranchId.value
   saving.value = true
   errorMsg.value = null
   try {
     const { error } = await supabase.from('pets').insert({
       ...payload,
-      branch_id: activeBranchId.value,
+      branch_id: branch,
     })
     if (error) throw error
+    invalidateCache(`clients:${branch}:`)
+    if (branch !== activeBranchId.value) return
     showPetModal.value = false
     showSuccess('Data hewan berhasil ditambahkan.')
-    await fetchAll()
+    await fetchAll(true)
   } catch (err) {
     errorMsg.value =
       (err as { message?: string })?.message || 'Failed to save pet'
@@ -207,33 +239,40 @@ const handleSavePet = async (payload: PetPayload) => {
 
 const deletePet = async (petId: string) => {
   if (!confirm('Delete this pet?')) return
+  const branch = activeBranchId.value
   errorMsg.value = null
   try {
     const { error } = await supabase
       .from('pets')
       .delete()
       .eq('id', petId)
-      .eq('branch_id', activeBranchId.value)
+      .eq('branch_id', branch)
     if (error) throw error
+    invalidateCache(`clients:${branch}:`)
+    if (branch !== activeBranchId.value) return
     showSuccess('Data hewan dihapus.')
-    await fetchAll()
+    await fetchAll(true)
   } catch (err) {
     errorMsg.value =
       (err as { message?: string })?.message || 'Failed to delete pet'
   }
 }
 
-watch(activeBranchId, () => {
+watch(activeBranchId, (newBranch) => {
   showOwnerModal.value = false
   showPetModal.value = false
   editingOwner.value = null
   petOwnerId.value = ''
   selectedGroupFilter.value = '__all__'
   searchQuery.value = ''
+  if (!getCached<ClientsCacheData>(`clients:${newBranch}:all`)) {
+    owners.value = []
+    pets.value = []
+  }
   fetchAll()
 })
 
-onMounted(fetchAll)
+onMounted(() => fetchAll())
 </script>
 
 <template>

@@ -1,6 +1,7 @@
 import { normalizeBarcode, isBarcodeMatch, barcodeMatchesQuery } from '@/utils/barcode'
 import { computed, ref, type Ref } from 'vue'
 import { supabase } from '@/lib/supabase'
+import { invalidateCache } from '@/lib/globalCache'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import type { ClinicMedicine, RetailProduct } from '@/types/database'
 import {
@@ -242,6 +243,7 @@ export function useStockOpnameSession(options: {
         .select('*')
         .single()
       if (error) throw error
+      invalidateCache(`products:${branch}:meta`)
       if (branch !== activeBranchId.value) return
       session.value = data as OpnameSessionRow
       operatorName.value = cleanOp
@@ -451,6 +453,7 @@ export function useStockOpnameSession(options: {
         .eq('branch_id', branch)
       if (error) throw error
 
+      invalidateCache(`products:${branch}:catalog`)
       const linkedEntry: CatalogEntry = { ...entry, barcode: code }
       unregisteredBarcode.value = null
       options.onCatalogUpdated()
@@ -559,6 +562,7 @@ export function useStockOpnameSession(options: {
         .eq('id', session.value.id)
         .eq('branch_id', branch)
       if (error) throw error
+      invalidateCache(`products:${branch}:meta`)
       session.value = null
       items.value = []
       options.onDraftChanged()
@@ -606,6 +610,7 @@ export function useStockOpnameSession(options: {
         p_branch_id: branch,
       })
       if (error) throw error
+      invalidateCache(`products:${branch}:`)
       const summary = data as { session_code: string; counted_count: number; adjusted_count: number }
       options.onDraftChanged()
       options.onCatalogUpdated()
