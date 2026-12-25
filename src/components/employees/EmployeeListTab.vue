@@ -242,6 +242,7 @@ const handleDeleteEmployee = async (emp: Employee) => {
               <TableHead>Nama</TableHead>
               <TableHead>Role</TableHead>
               <TableHead>No. HP</TableHead>
+              <TableHead>Login</TableHead>
               <TableHead>Status</TableHead>
               <TableHead class="text-right">Aksi</TableHead>
             </TableRow>
@@ -285,6 +286,9 @@ const handleDeleteEmployee = async (emp: Employee) => {
                     class="h-8 text-xs min-w-[110px]"
                     placeholder="08..."
                   />
+                </TableCell>
+                <TableCell>
+                  <span class="text-xs text-muted-foreground">{{ emp.auth_user_id ? (emp.email || 'Terhubung') : 'Belum' }}</span>
                 </TableCell>
                 <TableCell>
                   <select
@@ -341,6 +345,14 @@ const handleDeleteEmployee = async (emp: Employee) => {
                   {{ emp.phone || '-' }}
                 </TableCell>
                 <TableCell>
+                  <div class="space-y-0.5">
+                    <Badge variant="secondary" :class="emp.auth_user_id ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px]' : 'text-[10px] opacity-60'">
+                      {{ emp.auth_user_id ? 'Aktif' : 'Belum' }}
+                    </Badge>
+                    <p v-if="emp.email" class="text-[10px] text-muted-foreground break-all">{{ emp.email }}</p>
+                  </div>
+                </TableCell>
+                <TableCell>
                   <Badge
                     variant="secondary"
                     :class="
@@ -372,7 +384,7 @@ const handleDeleteEmployee = async (emp: Employee) => {
             </TableRow>
             <TableRow v-if="employees.length === 0">
               <TableCell
-                colspan="5"
+                colspan="6"
                 class="text-center py-8 text-sm text-muted-foreground"
               >
                 Belum ada data karyawan di <b>{{ branchName }}</b>.

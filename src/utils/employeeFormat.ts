@@ -3,7 +3,22 @@ export interface Employee {
   name: string
   role: string
   phone: string | null
+  email?: string | null
+  auth_user_id?: string | null
   is_active: boolean
+}
+
+export interface SignupRequest {
+  id: string
+  auth_user_id: string
+  full_name: string
+  email: string
+  phone: string | null
+  requested_note: string | null
+  status: 'pending' | 'approved' | 'rejected'
+  employee_id: string | null
+  reviewed_at: string | null
+  created_at: string
 }
 
 export interface Attendance {

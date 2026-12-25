@@ -6,6 +6,7 @@ import { useActiveBranch } from '@/composables/useActiveBranch'
 import AttendanceTab from '@/components/employees/AttendanceTab.vue'
 import EmployeeListTab from '@/components/employees/EmployeeListTab.vue'
 import CommissionRecapTab from '@/components/employees/CommissionRecapTab.vue'
+import SignupRequestsTab from '@/components/employees/SignupRequestsTab.vue'
 import { Button } from '@/components/ui/button'
 import {
   downloadCsv,
@@ -16,23 +17,30 @@ import {
   getWibToday,
   type Attendance,
   type Employee,
+  type SignupRequest,
 } from '@/utils/employeeFormat'
 
 const { activeBranchId, activeBranch } = useActiveBranch()
 
-const activeTab = ref<'attendance' | 'employees' | 'commission'>('attendance')
+const activeTab = ref<'attendance' | 'employees' | 'requests' | 'commission'>('attendance')
 const loading = ref(false)
 const errorMsg = ref('')
+const noticeMsg = ref('')
 const showAddForm = ref(false)
+const requestsTableMissing = ref(false)
 
 const employees = ref<Employee[]>([])
 const attendances = ref<Attendance[]>([])
+const signupRequests = ref<SignupRequest[]>([])
 const commissionTabRef = ref<{ refresh: () => Promise<void> } | null>(null)
 
 const selectedDate = ref(getWibToday())
 const commMonth = ref(getWibToday().slice(0, 7))
 
 const activeEmployees = computed(() => employees.value.filter((e) => e.is_active))
+const pendingRequestsCount = computed(
+  () => signupRequests.value.filter((r) => r.status === 'pending').length
+)
 
 const fetchEmployees = async () => {
   const { data, error } = await supabase
@@ -55,18 +63,43 @@ const fetchAttendances = async () => {
   attendances.value = (data ?? []) as Attendance[]
 }
 
+const fetchSignupRequests = async () => {
+  const { data, error } = await supabase
+    .from('staff_signup_requests')
+    .select('*')
+    .order('created_at', { ascending: false })
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205') {
+      requestsTableMissing.value = true
+      signupRequests.value = []
+      return
+    }
+    throw error
+  }
+  requestsTableMissing.value = false
+  signupRequests.value = (data ?? []) as SignupRequest[]
+}
+
 const loadAll = async () => {
   loading.value = true
   errorMsg.value = ''
   try {
     await fetchEmployees()
     await fetchAttendances()
+    await fetchSignupRequests()
     await commissionTabRef.value?.refresh()
   } catch (err) {
     errorMsg.value = (err as { message?: string })?.message || 'Gagal memuat data'
   } finally {
     loading.value = false
   }
+}
+
+const showNotice = (msg: string) => {
+  noticeMsg.value = msg
+  setTimeout(() => {
+    if (noticeMsg.value === msg) noticeMsg.value = ''
+  }, 4500)
 }
 
 const upsertAttendance = async (empId: string, payload: Partial<Attendance>) => {
@@ -132,7 +165,7 @@ onMounted(loadAll)
           Karyawan, Absensi & Komisi
         </h1>
         <p class="text-sm text-muted-foreground">
-          Kelola tim toko/klinik, absensi harian, dan rekap komisi staf —
+          Kelola tim toko/klinik, absensi harian, persetujuan akun login, dan rekap komisi staf —
           Outlet: <strong class="text-foreground">{{ activeBranch.name }}</strong>.
         </p>
       </div>
@@ -155,6 +188,12 @@ onMounted(loadAll)
     </div>
 
     <p v-if="errorMsg" class="text-sm text-destructive">{{ errorMsg }}</p>
+    <p
+      v-if="noticeMsg"
+      class="rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+    >
+      {{ noticeMsg }}
+    </p>
 
     <div
       class="inline-flex rounded-md border border-border p-1 bg-muted/40 w-fit overflow-x-auto max-w-full"
@@ -180,6 +219,23 @@ onMounted(loadAll)
         @click="activeTab = 'employees'"
       >
         Data Karyawan ({{ employees.length }})
+      </button>
+      <button
+        class="px-3 py-1.5 text-sm font-medium rounded-sm transition-colors whitespace-nowrap flex items-center gap-1.5"
+        :class="
+          activeTab === 'requests'
+            ? 'bg-background text-foreground shadow-sm'
+            : 'text-muted-foreground hover:text-foreground'
+        "
+        @click="activeTab = 'requests'"
+      >
+        <span>Permintaan Akun</span>
+        <span
+          v-if="pendingRequestsCount > 0"
+          class="inline-flex min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white"
+        >
+          {{ pendingRequestsCount }}
+        </span>
       </button>
       <button
         class="px-3 py-1.5 text-sm font-medium rounded-sm transition-colors whitespace-nowrap"
@@ -212,6 +268,18 @@ onMounted(loadAll)
       :branch-name="activeBranch.name"
       @saved="loadAll"
       @error="(msg) => (errorMsg = msg)"
+    />
+
+    <SignupRequestsTab
+      v-else-if="activeTab === 'requests'"
+      :requests="signupRequests"
+      :employees="employees"
+      :branch-id="activeBranchId"
+      :branch-name="activeBranch.name"
+      :table-missing="requestsTableMissing"
+      @updated="loadAll"
+      @error="(msg) => (errorMsg = msg)"
+      @notice="showNotice"
     />
 
     <div v-else class="space-y-4">

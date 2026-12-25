@@ -7,12 +7,18 @@ const APK_DOWNLOAD_URL = '/downloads/alpha-petshop-center.apk'
 
 const router = useRouter()
 const route = useRoute()
-const { signIn, loading, authError } = useAuth()
+const { signIn, signUp, loading, authError } = useAuth()
 
+const mode = ref<'login' | 'signup'>('login')
+const fullName = ref('')
+const phone = ref('')
+const note = ref('')
 const email = ref('')
 const password = ref('')
+const confirmPassword = ref('')
 const showPassword = ref(false)
 const localError = ref<string | null>(null)
+const successMsg = ref<string | null>(null)
 const logoFailed = ref(false)
 const isNativeApp = ref(false)
 const showApkPopup = ref(false)
@@ -25,33 +31,82 @@ onMounted(() => {
   }
 })
 
+function switchMode(next: 'login' | 'signup') {
+  mode.value = next
+  localError.value = null
+  successMsg.value = null
+  authError.value = null
+}
+
 async function handleSubmit() {
   localError.value = null
-  if (!email.value.trim() || !password.value) {
-    localError.value = 'Email dan password wajib diisi.'
+  successMsg.value = null
+
+  if (mode.value === 'login') {
+    if (!email.value.trim() || !password.value) {
+      localError.value = 'Email dan password wajib diisi.'
+      return
+    }
+
+    const res = await signIn(email.value, password.value)
+    if (!res.ok) {
+      localError.value = res.error ?? 'Login gagal.'
+      return
+    }
+
+    const rawRedirect = route.query.redirect
+    const redirectPath =
+      typeof rawRedirect === 'string' && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
+        ? rawRedirect
+        : '/'
+
+    await router.replace(redirectPath)
     return
   }
 
-  const res = await signIn(email.value, password.value)
+  if (!fullName.value.trim() || !email.value.trim() || !password.value) {
+    localError.value = 'Nama lengkap, email, dan password wajib diisi.'
+    return
+  }
+  if (password.value.length < 6) {
+    localError.value = 'Password minimal 6 karakter.'
+    return
+  }
+  if (password.value !== confirmPassword.value) {
+    localError.value = 'Konfirmasi password tidak cocok.'
+    return
+  }
+
+  const res = await signUp({
+    fullName: fullName.value,
+    email: email.value,
+    password: password.value,
+    phone: phone.value,
+    note: note.value,
+  })
   if (!res.ok) {
-    localError.value = res.error ?? 'Login gagal.'
+    localError.value = res.error ?? 'Pendaftaran gagal.'
     return
   }
 
-  const rawRedirect = route.query.redirect
-  const redirectPath =
-    typeof rawRedirect === 'string' && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
-      ? rawRedirect
-      : '/'
-
-  await router.replace(redirectPath)
+  const registeredEmail = email.value.trim()
+  password.value = ''
+  confirmPassword.value = ''
+  fullName.value = ''
+  phone.value = ''
+  note.value = ''
+  mode.value = 'login'
+  email.value = registeredEmail
+  successMsg.value = res.emailConfirmRequired
+    ? 'Pendaftaran terkirim! Minta admin mengaktifkan akun (dan matikan Confirm email di Supabase Auth jika perlu).'
+    : 'Pendaftaran berhasil! Akun kamu sedang menunggu persetujuan admin sebelum bisa masuk.'
 }
 </script>
 
 <template>
   <div class="min-h-screen flex items-center justify-center bg-gradient-to-br from-sky-50 via-white to-blue-50 text-slate-800 p-4">
     <div class="w-full max-w-sm rounded-2xl border border-blue-100 bg-white p-6 shadow-lg shadow-blue-900/5">
-      <div class="mb-6 text-center">
+      <div class="mb-5 text-center">
         <img
           v-if="!logoFailed"
           src="/logos/alpha.png"
@@ -60,15 +115,92 @@ async function handleSubmit() {
           @error="logoFailed = true"
         />
         <p class="text-xs font-semibold uppercase tracking-wider text-blue-600">Alpha Petshop</p>
-        <h1 class="mt-1 text-xl font-bold tracking-tight text-slate-900">Login Staff Internal</h1>
+        <h1 class="mt-1 text-xl font-bold tracking-tight text-slate-900">
+          {{ mode === 'login' ? 'Login Staff Internal' : 'Daftar Akun Staff' }}
+        </h1>
         <p class="mt-1 text-xs text-slate-500">
-          Akses khusus karyawan terdaftar. Akun dikelola oleh admin.
+          {{
+            mode === 'login'
+              ? 'Akses khusus karyawan terdaftar yang sudah disetujui admin.'
+              : 'Setelah daftar, akun akan menunggu persetujuan admin/owner.'
+          }}
         </p>
       </div>
 
-      <form class="space-y-4" @submit.prevent="handleSubmit">
+      <div class="mb-4 grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-50 p-1">
+        <button
+          type="button"
+          class="rounded-md py-1.5 text-xs font-semibold transition"
+          :class="mode === 'login' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'"
+          @click="switchMode('login')"
+        >
+          Masuk
+        </button>
+        <button
+          type="button"
+          class="rounded-md py-1.5 text-xs font-semibold transition"
+          :class="mode === 'signup' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'"
+          @click="switchMode('signup')"
+        >
+          Daftar Akun
+        </button>
+      </div>
+
+      <p
+        v-if="successMsg"
+        class="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700"
+      >
+        {{ successMsg }}
+      </p>
+
+      <form class="space-y-3.5" @submit.prevent="handleSubmit">
+        <template v-if="mode === 'signup'">
+          <div>
+            <label for="fullName" class="mb-1 block text-xs font-medium text-slate-700">
+              Nama Lengkap
+            </label>
+            <input
+              id="fullName"
+              v-model="fullName"
+              type="text"
+              autocomplete="name"
+              required
+              placeholder="Contoh: Budi Santoso"
+              class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+            />
+          </div>
+
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label for="phone" class="mb-1 block text-xs font-medium text-slate-700">
+                No. HP (opsional)
+              </label>
+              <input
+                id="phone"
+                v-model="phone"
+                type="tel"
+                autocomplete="tel"
+                placeholder="08..."
+                class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label for="note" class="mb-1 block text-xs font-medium text-slate-700">
+                Outlet / Posisi
+              </label>
+              <input
+                id="note"
+                v-model="note"
+                type="text"
+                placeholder="Kasir / Groomer"
+                class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+              />
+            </div>
+          </div>
+        </template>
+
         <div>
-          <label for="email" class="mb-1 block text-sm font-medium text-slate-700">
+          <label for="email" class="mb-1 block text-xs font-medium text-slate-700">
             Email Staff
           </label>
           <input
@@ -77,13 +209,13 @@ async function handleSubmit() {
             type="email"
             autocomplete="email"
             required
-            placeholder="staff@alphapetshop.local"
+            placeholder="nama@gmail.com"
             class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
           />
         </div>
 
         <div>
-          <label for="password" class="mb-1 block text-sm font-medium text-slate-700">
+          <label for="password" class="mb-1 block text-xs font-medium text-slate-700">
             Password
           </label>
           <div class="relative">
@@ -91,9 +223,9 @@ async function handleSubmit() {
               id="password"
               v-model="password"
               :type="showPassword ? 'text' : 'password'"
-              autocomplete="current-password"
+              :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
               required
-              placeholder="Masukkan password"
+              :placeholder="mode === 'login' ? 'Masukkan password' : 'Minimal 6 karakter'"
               class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 pr-16 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
             />
             <button
@@ -104,6 +236,21 @@ async function handleSubmit() {
               {{ showPassword ? 'Sembunyi' : 'Lihat' }}
             </button>
           </div>
+        </div>
+
+        <div v-if="mode === 'signup'">
+          <label for="confirmPassword" class="mb-1 block text-xs font-medium text-slate-700">
+            Ulangi Password
+          </label>
+          <input
+            id="confirmPassword"
+            v-model="confirmPassword"
+            :type="showPassword ? 'text' : 'password'"
+            autocomplete="new-password"
+            required
+            placeholder="Ketik ulang password"
+            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 focus:outline-none"
+          />
         </div>
 
         <p
@@ -118,7 +265,15 @@ async function handleSubmit() {
           :disabled="loading"
           class="w-full rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
         >
-          {{ loading ? 'Memverifikasi...' : 'Masuk' }}
+          {{
+            loading
+              ? mode === 'login'
+                ? 'Memverifikasi...'
+                : 'Mendaftarkan...'
+              : mode === 'login'
+                ? 'Masuk'
+                : 'Kirim Pendaftaran'
+          }}
         </button>
       </form>
 
@@ -133,7 +288,6 @@ async function handleSubmit() {
       </div>
     </div>
 
-    <!-- Popup Download APK Android -->
     <div
       v-if="showApkPopup"
       class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[2px]"
