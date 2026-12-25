@@ -31,9 +31,25 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/medical',
-    name: 'medical',
-    component: () => import('@/views/MedicalView.vue'),
+    redirect: '/medical/queue',
     meta: { requiresAuth: true },
+    children: [
+      {
+        path: 'queue',
+        name: 'medical-queue',
+        component: () => import('@/views/medical/MedicalQueueView.vue'),
+      },
+      {
+        path: 'exam/:visitId?',
+        name: 'medical-exam',
+        component: () => import('@/views/medical/MedicalExamView.vue'),
+      },
+      {
+        path: 'history',
+        name: 'medical-history',
+        component: () => import('@/views/medical/MedicalHistoryView.vue'),
+      },
+    ],
   },
   {
     path: '/grooming',

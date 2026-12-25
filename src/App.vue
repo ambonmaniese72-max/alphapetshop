@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import BranchSwitcher from '@/components/layout/BranchSwitcher.vue'
 import SidebarNav from '@/components/layout/SidebarNav.vue'
 import BillingTabs from '@/components/billing/BillingTabs.vue'
+import MedicalTabs from '@/components/medical/MedicalTabs.vue'
 import { useI18n } from '@/composables/useI18n'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import { useAuth } from '@/composables/useAuth'
@@ -39,6 +40,7 @@ const isMobileMenuOpen = ref(false)
 
 const isLoginPage = computed(() => route.meta.guestOnly === true || route.path === '/login')
 const isBillingRoute = computed(() => route.path.startsWith('/billing'))
+const isMedicalRoute = computed(() => route.path.startsWith('/medical'))
 const staffEmail = computed(() => profile.value?.email ?? user.value?.email ?? '-')
 const staffRole = computed(() => role.value ?? '-')
 
@@ -176,6 +178,7 @@ const isMobileActive = (prefix: string) => route.path.startsWith(prefix)
     <!-- Main Content -->
     <main class="flex-1 p-4 md:p-6 pb-20 md:pb-6 overflow-x-hidden">
       <BillingTabs v-if="isBillingRoute" class="mb-4 print:hidden" />
+      <MedicalTabs v-if="isMedicalRoute" class="mb-4 print:hidden" />
       <RouterView />
     </main>
 
