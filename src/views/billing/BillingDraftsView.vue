@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { supabase } from '@/lib/supabase'
+import { invalidateCache } from '@/lib/globalCache'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import { useI18n } from '@/composables/useI18n'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -207,6 +208,8 @@ const voidDpInvoice = async (inv: InvoiceRow) => {
       p_branch_id: branch,
     })
     if (error) throw error
+    invalidateCache(`finance:${branch}:`)
+    invalidateCache(`products:${branch}:catalog`)
     showSuccess(`${shortInv(inv.id)}: ${text.value.voidSuccess}`)
     await fetchDrafts()
   } catch (err: any) {

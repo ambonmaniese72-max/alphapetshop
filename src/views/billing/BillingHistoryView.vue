@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { supabase } from '@/lib/supabase'
+import { invalidateCache } from '@/lib/globalCache'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import { useI18n } from '@/composables/useI18n'
 import ReceiptModal, { type CompletedInvoice } from '@/components/billing/ReceiptModal.vue'
@@ -258,6 +259,8 @@ const handleVoid = async (inv: InvoiceRow) => {
       p_branch_id: branch,
     })
     if (error) throw error
+    invalidateCache(`finance:${branch}:`)
+    invalidateCache(`products:${branch}:catalog`)
     if (branch === activeBranchId.value) {
       successMsg.value = `${shortInv(inv.id)}: ${text.value.voidSuccess}`
       await fetchHistory()

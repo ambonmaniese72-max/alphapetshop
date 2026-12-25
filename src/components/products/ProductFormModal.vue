@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { supabase } from '@/lib/supabase'
+import { invalidateCache } from '@/lib/globalCache'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import type { RetailProduct, ClinicMedicine, ServiceItem } from '@/types/database'
 import BarcodeScannerModal from '@/components/common/BarcodeScannerModal.vue'
@@ -183,6 +184,7 @@ const saveItem = async () => {
             .insert({ ...serviceForm.value, branch_id: branch })
       if (error) throw error
     }
+    invalidateCache(`products:${branch}:catalog`)
     emit('saved')
     emit('close')
   } catch (err: any) {

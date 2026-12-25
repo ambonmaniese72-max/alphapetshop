@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import { supabase } from '@/lib/supabase'
+import { invalidateCache } from '@/lib/globalCache'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import { useAuth } from '@/composables/useAuth'
 import { fetchShiftCashierOptions, type StaffAttendanceOption } from '@/composables/usePosAttendance'
@@ -285,6 +286,8 @@ const handleOpenShift = async () => {
       .select()
       .single()
     if (error) throw error
+    invalidateCache(`finance:${branch}:`)
+    invalidateCache(`products:${branch}:meta`)
     emit('updated', data as CashierShift)
     emit('close')
   } catch (err: any) {
@@ -313,6 +316,8 @@ const handleCloseShift = async () => {
       .eq('id', shift.id)
       .eq('branch_id', branch)
     if (error) throw error
+    invalidateCache(`finance:${branch}:`)
+    invalidateCache(`products:${branch}:meta`)
     emit('updated', null)
     emit('close')
   } catch (err: any) {

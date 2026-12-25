@@ -1,5 +1,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { supabase } from '@/lib/supabase'
+import { invalidateCache } from '@/lib/globalCache'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import { useAuth } from '@/composables/useAuth'
 import type { ClinicMedicine, RetailProduct } from '@/types/database'
@@ -254,6 +255,7 @@ export function usePurchaseInvoices() {
         })),
       })
       if (error) throw error
+      invalidateCache(`products:${branch}:catalog`)
       if (branch !== activeBranchId.value) return true
 
       const res = data as { supplier_name: string; item_count: number }

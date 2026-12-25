@@ -2,6 +2,7 @@ import { normalizeBarcode, isBarcodeMatch } from '@/utils/barcode'
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import { supabase } from '@/lib/supabase'
+import { invalidateCache } from '@/lib/globalCache'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import { usePosCommission } from '@/composables/usePosCommission'
 import type { RetailProduct, ClinicMedicine, ServiceItem } from '@/types/database'
@@ -393,6 +394,7 @@ export function usePosBilling() {
         else if (newPet) createdPet = newPet as PetOption
       }
 
+      invalidateCache(`clients:${branch}:`)
       if (branch !== activeBranchId.value) return false
 
       owners.value = [...owners.value, createdOwner].sort((a, b) => a.name.localeCompare(b.name, 'id'))
@@ -621,6 +623,8 @@ export function usePosBilling() {
       }
 
       if (targetInvoiceId) {
+        invalidateCache(`finance:${branch}:`)
+        invalidateCache(`products:${branch}:catalog`)
         const mode: 'full' | 'deposit' | 'settlement' =
           remSnapshot > 0 ? 'deposit' : prevPaid > 0 ? 'settlement' : 'full'
 
