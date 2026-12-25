@@ -2,9 +2,14 @@
 import { ref, computed, watch, onMounted } from 'vue'
 import type { CartItem } from '@/types/database'
 import { getBranchReceiptHeader } from '@/lib/branchReceipt'
-import { isAndroidDevice, buildRawBtIntentUrl } from '@/lib/escposReceipt'
-import { sendRawBtUrlViaWs } from '@/lib/rawbtWs'
+import { isAndroidDevice, buildEscPosReceiptBase64 } from '@/lib/escposReceipt'
 import { loadBranchLogo } from '@/lib/thermalLogo'
+import {
+  formatReceiptIDR,
+  getInvoicePaymentMeta,
+  toReceiptData,
+  buildDpWhatsAppUrl,
+} from '@/lib/receiptFormat'
 import {
   isNativeApp,
   isNativeBtAvailable,
@@ -14,7 +19,7 @@ import {
   printEscPosNative,
   type BtDevice,
 } from '@/lib/nativeBtPrint'
-import { useReceiptPdf, type ReceiptData } from '@/composables/useReceiptPdf'
+import { useReceiptPdf } from '@/composables/useReceiptPdf'
 import { useReceiptImage } from '@/composables/useReceiptImage'
 import { useThermalPrint } from '@/composables/useThermalPrint'
 import { Button } from '@/components/ui/button'
@@ -55,22 +60,19 @@ const emit = defineEmits<{
 const { downloadInvoicePdf, buildWhatsAppUrl } = useReceiptPdf()
 const { downloadReceiptImage, shareReceiptImageToWhatsApp } = useReceiptImage()
 const { printThermal58mm } = useThermalPrint()
+
 const notice = ref('')
 const noticeType = ref<'info' | 'error'>('info')
 const logoPreviewUrl = ref('')
 const logoFailed = ref(false)
-const logoReady = ref(0)
 const isPrinting = ref(false)
-const showIntentFallback = ref(false)
 
 const showBtPicker = ref(false)
 const btDevices = ref<BtDevice[]>([])
 const savedBtMac = ref(getSavedPrinterAddress())
-const isApk = ref(isNativeApp())
 const hasNativeBt = ref(isNativeBtAvailable())
 
 const refreshNativeFlags = () => {
-  isApk.value = isNativeApp()
   hasNativeBt.value = isNativeBtAvailable()
 }
 
@@ -78,12 +80,18 @@ onMounted(refreshNativeFlags)
 
 const receiptHeader = computed(() => getBranchReceiptHeader(props.invoice?.branch_id))
 const isAndroid = computed(() => isAndroidDevice())
+const paymentMeta = computed(() => getInvoicePaymentMeta(props.invoice))
+
+const isDeposit = computed(() => paymentMeta.value.isDeposit)
+const isSettlement = computed(() => paymentMeta.value.isSettlement)
+const paidBefore = computed(() => paymentMeta.value.paidBefore)
+const payAmount = computed(() => paymentMeta.value.payAmount)
+const remainingBalance = computed(() => paymentMeta.value.remainingBalance)
 
 watch(
   () => props.invoice?.id,
   () => {
     refreshNativeFlags()
-    showIntentFallback.value = false
     showBtPicker.value = false
     notice.value = ''
     savedBtMac.value = getSavedPrinterAddress()
@@ -99,7 +107,6 @@ watch(
     const asset = await loadBranchLogo(url, { stripBlackBg: Boolean(stripBlackBg) })
     if (receiptHeader.value.logoUrl !== url) return
     if (asset) logoPreviewUrl.value = asset.previewUrl
-    logoReady.value++
   },
   { immediate: true }
 )
@@ -110,24 +117,6 @@ const activeLogoUrl = computed(() => {
   return receiptHeader.value.logoUrl || ''
 })
 
-const rawBtIntentUrl = computed(() => {
-  void logoReady.value
-  if (!props.invoice || (!isAndroid.value && !hasNativeBt.value)) return ''
-  try {
-    return buildRawBtIntentUrl(props.invoice, props.invoice.cashier_name || 'kasir')
-  } catch {
-    return ''
-  }
-})
-
-const extractBase64FromRawBtUrl = (url: string): string => {
-  const match = url.match(/base64,([^#;]+)/i)
-  if (!match || !match[1]) {
-    throw new Error('Data ESC/POS tidak valid untuk print Bluetooth.')
-  }
-  return match[1].trim()
-}
-
 const showNotice = (msg: string, type: 'info' | 'error' = 'info', duration = 3000) => {
   notice.value = msg
   noticeType.value = type
@@ -136,102 +125,11 @@ const showNotice = (msg: string, type: 'info' | 'error' = 'info', duration = 300
   }, duration)
 }
 
-const formatIDR = (val: number) =>
-  new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(val || 0)
-
-const isDeposit = computed(() => {
-  if (!props.invoice) return false
-  return props.invoice.payment_mode === 'deposit' || (props.invoice.remaining_balance ?? 0) > 0
-})
-
-const isSettlement = computed(() => {
-  if (!props.invoice || isDeposit.value) return false
-  return props.invoice.payment_mode === 'settlement'
-})
-
-const paidBefore = computed(() => Math.max(0, Number(props.invoice?.paid_before ?? 0)))
-const payAmount = computed(() => {
-  if (!props.invoice) return 0
-  if (typeof props.invoice.payment_amount === 'number') return props.invoice.payment_amount
-  if (isDeposit.value) return Math.min(props.invoice.total, props.invoice.received)
-  return props.invoice.total
-})
-const remainingBalance = computed(() => Math.max(0, Number(props.invoice?.remaining_balance ?? 0)))
-
-const normalizeWaPhone = (phone?: string) => {
-  const digits = (phone || '').replace(/\D/g, '')
-  if (!digits) return ''
-  if (digits.startsWith('0')) return `62${digits.slice(1)}`
-  if (digits.startsWith('8')) return `62${digits}`
-  return digits
-}
-
-const toReceiptData = (inv: CompletedInvoice): ReceiptData => ({
-  branchId: inv.branch_id,
-  invoiceNumber: `INV-${inv.id.slice(0, 8).toUpperCase()}`,
-  date: new Date(inv.paid_at).toLocaleString('id-ID'),
-  customerName: inv.customer_name,
-  customerPhone: inv.customer_phone,
-  items: inv.items.map((item) => ({
-    name: item.description,
-    qty: item.qty,
-    unit: item.unit,
-    price: item.unit_price,
-  })),
-  subtotal: inv.subtotal,
-  discountTotal: inv.discount_total,
-  total: inv.total,
-  paymentMethod: inv.payment_method.toUpperCase(),
-  amountPaid: inv.payment_method === 'cash' ? inv.received : (inv.payment_amount ?? inv.total),
-  change: inv.change,
-})
-
-const buildDpWhatsAppUrl = (inv: CompletedInvoice) => {
-  const header = getBranchReceiptHeader(inv.branch_id)
-  const invNo = `INV-${inv.id.slice(0, 8).toUpperCase()}`
-  const dateStr = new Date(inv.paid_at).toLocaleString('id-ID')
-  const title = isDeposit.value ? 'STRUK DP / DEPOSIT' : 'STRUK PELUNASAN'
-  const lines = [
-    `*${header.title}*`,
-    header.addressLine,
-    `--------------------------------`,
-    `*${title}*`,
-    `No. Nota: ${invNo}`,
-    `Tanggal: ${dateStr}`,
-    `Pelanggan: ${inv.customer_name}`,
-    `--------------------------------`,
-    ...inv.items.map((it) => `- ${it.description} (${it.qty} ${it.unit}) - ${formatIDR(it.subtotal)}`),
-    `--------------------------------`,
-    ...(inv.discount_total > 0
-      ? [`Subtotal: ${formatIDR(inv.subtotal)}`, `Diskon: -${formatIDR(inv.discount_total)}`]
-      : []),
-    `*Total Tagihan: ${formatIDR(inv.total)}*`,
-    ...(paidBefore.value > 0 ? [`DP Sebelumnya: ${formatIDR(paidBefore.value)}`] : []),
-    `${isDeposit.value ? 'DP Dibayar' : 'Pelunasan'} (${inv.payment_method.toUpperCase()}): ${formatIDR(payAmount.value)}`,
-    ...(inv.payment_method === 'cash' && inv.change > 0
-      ? [`Diterima: ${formatIDR(inv.received)}`, `Kembalian: ${formatIDR(inv.change)}`]
-      : []),
-    isDeposit.value ? `*SISA TAGIHAN: ${formatIDR(remainingBalance.value)}*` : `*STATUS: LUNAS*`,
-    ...(inv.notes ? [`Catatan: ${inv.notes}`] : []),
-    `--------------------------------`,
-    isDeposit.value
-      ? `Simpan pesan ini sebagai bukti DP untuk pelunasan.`
-      : `Terima kasih telah berkunjung ke ${header.name}.`,
-  ]
-  const waPhone = normalizeWaPhone(inv.customer_phone)
-  const text = encodeURIComponent(lines.join('\n'))
-  return waPhone ? `https://wa.me/${waPhone}?text=${text}` : `https://wa.me/?text=${text}`
-}
-
 const handleDownloadPdf = async () => {
   if (!props.invoice) return
   try {
     const mode = await downloadInvoicePdf(toReceiptData(props.invoice))
-    showNotice(
-      mode === 'native' ? 'PDF tersimpan di folder Download.' : 'PDF berhasil diunduh.',
-      'info',
-      3500
-    )
+    showNotice(mode === 'native' ? 'PDF tersimpan di folder Download.' : 'PDF berhasil diunduh.', 'info', 3500)
   } catch (err: any) {
     showNotice(err?.message || 'Gagal menyimpan PDF.', 'error', 4500)
   }
@@ -274,15 +172,6 @@ const handleSendWhatsApp = () => {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
 
-const printReceipt = () => {
-  if (!props.invoice) return
-  try {
-    printThermal58mm(props.invoice, props.invoice.cashier_name || 'kasir')
-  } catch (err: any) {
-    showNotice(err?.message || 'Gagal membuka print.', 'error', 4500)
-  }
-}
-
 const openBtPicker = async () => {
   refreshNativeFlags()
   try {
@@ -309,16 +198,12 @@ const handlePrintClick = async () => {
   if (!props.invoice) return
   refreshNativeFlags()
 
-  // 1. Jalur Native APK Android (cek langsung saat diklik)
+  // 1. Jalur Native APK Android (langsung BT, tanpa RawBT)
   if (isNativeBtAvailable()) {
-    if (!rawBtIntentUrl.value) {
-      showNotice('Gagal menyiapkan data Print. Cek detail invoice.', 'error', 4500)
-      return
-    }
     if (isPrinting.value) return
     isPrinting.value = true
     try {
-      const base64 = extractBase64FromRawBtUrl(rawBtIntentUrl.value)
+      const base64 = buildEscPosReceiptBase64(props.invoice, props.invoice.cashier_name || 'kasir')
       await printEscPosNative(base64)
       savedBtMac.value = getSavedPrinterAddress()
       showNotice('Struk terkirim ke printer Bluetooth.', 'info', 2500)
@@ -330,44 +215,21 @@ const handlePrintClick = async () => {
     return
   }
 
-  // Jangan jatuh ke RawBT WS kalau memang berjalan di dalam APK lama
+  // Jangan lempar ke RawBT browser kalau berjalan di dalam APK lama tanpa plugin
   if (isNativeApp()) {
     showNotice('Plugin Bluetooth APK belum aktif. Install ulang APK versi terbaru.', 'error', 6000)
     return
   }
 
-  // 2. Jalur Desktop / Non-Android Browser
-  if (!isAndroid.value) {
-    printReceipt()
-    return
-  }
-
-  // 3. Jalur Android Browser (RawBT WS + fallback dialog)
-  if (!rawBtIntentUrl.value) {
-    showNotice('Gagal menyiapkan data Print. Cek detail invoice.', 'error', 4500)
-    return
-  }
-  if (isPrinting.value) return
-  isPrinting.value = true
-  showIntentFallback.value = false
+  // 2. Jalur Browser (Android -> langsung intent RawBT 1x klik, Desktop -> print 58mm)
   try {
-    await sendRawBtUrlViaWs(rawBtIntentUrl.value)
-    showNotice('Struk terkirim ke printer.', 'info', 2500)
+    printThermal58mm(props.invoice, props.invoice.cashier_name || 'kasir')
+    if (isAndroid.value) {
+      showNotice('Mengirim struk ke RawBT...', 'info', 3000)
+    }
   } catch (err: any) {
-    showIntentFallback.value = true
-    showNotice(err?.message || 'Gagal konek ke server RawBT.', 'error', 7000)
-  } finally {
-    isPrinting.value = false
+    showNotice(err?.message || 'Gagal mengirim struk ke printer.', 'error', 4500)
   }
-}
-
-const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
-  if (!url) {
-    e.preventDefault()
-    showNotice('Gagal menyiapkan data Print. Cek detail invoice.', 'error', 4500)
-    return
-  }
-  showNotice('Mengirim struk ke printer...', 'info', 3000)
 }
 </script>
 
@@ -405,6 +267,7 @@ const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
           </Badge>
         </div>
       </CardHeader>
+
       <CardContent class="p-4 space-y-3 text-xs">
         <div class="flex justify-between">
           <span class="text-muted-foreground">Customer</span>
@@ -418,74 +281,74 @@ const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
         <div class="border-t border-b border-dashed border-border py-2 space-y-1.5">
           <div v-for="(item, i) in invoice.items" :key="i" class="flex justify-between gap-2">
             <span>{{ item.description }} ({{ item.qty }} {{ item.unit }})</span>
-            <span class="font-mono whitespace-nowrap">{{ formatIDR(item.subtotal) }}</span>
+            <span class="font-mono whitespace-nowrap">{{ formatReceiptIDR(item.subtotal) }}</span>
           </div>
         </div>
 
         <div class="space-y-1 font-medium">
           <div v-if="invoice.discount_total > 0" class="flex justify-between text-muted-foreground">
             <span>Subtotal</span>
-            <span>{{ formatIDR(invoice.subtotal) }}</span>
+            <span>{{ formatReceiptIDR(invoice.subtotal) }}</span>
           </div>
           <div v-if="invoice.discount_total > 0" class="flex justify-between text-muted-foreground">
             <span>Discount</span>
-            <span>-{{ formatIDR(invoice.discount_total) }}</span>
+            <span>-{{ formatReceiptIDR(invoice.discount_total) }}</span>
           </div>
           <div class="flex justify-between text-sm font-bold pt-1">
             <span>{{ isDeposit || isSettlement ? 'TOTAL TAGIHAN' : 'TOTAL' }}</span>
-            <span>{{ formatIDR(invoice.total) }}</span>
+            <span>{{ formatReceiptIDR(invoice.total) }}</span>
           </div>
 
           <template v-if="isDeposit">
             <div v-if="paidBefore > 0" class="flex justify-between text-muted-foreground">
               <span>DP Sebelumnya</span>
-              <span>{{ formatIDR(paidBefore) }}</span>
+              <span>{{ formatReceiptIDR(paidBefore) }}</span>
             </div>
             <div class="flex justify-between uppercase">
               <span class="text-muted-foreground">DP Dibayar ({{ invoice.payment_method }})</span>
-              <span>{{ formatIDR(payAmount) }}</span>
+              <span>{{ formatReceiptIDR(payAmount) }}</span>
             </div>
             <div v-if="invoice.payment_method === 'cash'" class="flex justify-between text-muted-foreground">
               <span>Uang Diterima</span>
-              <span>{{ formatIDR(invoice.received) }}</span>
+              <span>{{ formatReceiptIDR(invoice.received) }}</span>
             </div>
             <div v-if="invoice.payment_method === 'cash'" class="flex justify-between text-muted-foreground">
               <span>Kembalian</span>
-              <span>{{ formatIDR(invoice.change) }}</span>
+              <span>{{ formatReceiptIDR(invoice.change) }}</span>
             </div>
             <div class="flex justify-between text-sm font-bold pt-1.5 mt-1 border-t border-dashed border-border text-amber-600 dark:text-amber-400">
               <span>SISA TAGIHAN</span>
-              <span>{{ formatIDR(remainingBalance) }}</span>
+              <span>{{ formatReceiptIDR(remainingBalance) }}</span>
             </div>
           </template>
 
           <template v-else-if="isSettlement">
             <div class="flex justify-between text-muted-foreground">
               <span>DP Sebelumnya</span>
-              <span>{{ formatIDR(paidBefore) }}</span>
+              <span>{{ formatReceiptIDR(paidBefore) }}</span>
             </div>
             <div class="flex justify-between uppercase">
               <span class="text-muted-foreground">Pelunasan ({{ invoice.payment_method }})</span>
-              <span>{{ formatIDR(payAmount) }}</span>
+              <span>{{ formatReceiptIDR(payAmount) }}</span>
             </div>
             <div v-if="invoice.payment_method === 'cash'" class="flex justify-between text-muted-foreground">
               <span>Uang Diterima</span>
-              <span>{{ formatIDR(invoice.received) }}</span>
+              <span>{{ formatReceiptIDR(invoice.received) }}</span>
             </div>
             <div v-if="invoice.payment_method === 'cash'" class="flex justify-between text-muted-foreground">
               <span>Kembalian</span>
-              <span>{{ formatIDR(invoice.change) }}</span>
+              <span>{{ formatReceiptIDR(invoice.change) }}</span>
             </div>
           </template>
 
           <template v-else>
             <div class="flex justify-between uppercase">
               <span class="text-muted-foreground">Paid ({{ invoice.payment_method }})</span>
-              <span>{{ formatIDR(invoice.received) }}</span>
+              <span>{{ formatReceiptIDR(invoice.received) }}</span>
             </div>
             <div v-if="invoice.payment_method === 'cash'" class="flex justify-between">
               <span class="text-muted-foreground">Change</span>
-              <span>{{ formatIDR(invoice.change) }}</span>
+              <span>{{ formatReceiptIDR(invoice.change) }}</span>
             </div>
           </template>
         </div>
@@ -498,10 +361,7 @@ const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
           {{ isDeposit ? 'Simpan struk ini sebagai bukti DP untuk pelunasan.' : `Thank you for visiting ${receiptHeader.name}.` }}
         </p>
 
-        <p
-          v-if="isDeposit || isSettlement"
-          class="text-center text-[10px] text-amber-600 dark:text-amber-400 print:hidden"
-        >
+        <p v-if="isDeposit || isSettlement" class="text-center text-[10px] text-amber-600 dark:text-amber-400 print:hidden">
           Untuk rincian DP & sisa tagihan lengkap, gunakan <strong>Print</strong> atau <strong>WA Teks</strong>.
         </p>
 
@@ -540,15 +400,6 @@ const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
           </div>
         </div>
 
-        <a
-          v-if="!isApk && !hasNativeBt && isAndroid && showIntentFallback && rawBtIntentUrl"
-          :href="rawBtIntentUrl"
-          class="block text-center text-[11px] font-medium text-primary underline underline-offset-2 print:hidden"
-          @click="handleRawBtLinkClick(rawBtIntentUrl, $event)"
-        >
-          Kirim lewat dialog RawBT (cadangan)
-        </a>
-
         <div class="grid grid-cols-2 gap-2 pt-2 print:hidden">
           <Button variant="outline" size="sm" class="gap-1.5" @click="handleDownloadPdf">
             <FileDown class="h-3.5 w-3.5" />
@@ -566,13 +417,7 @@ const handleRawBtLinkClick = (url: string, e: MouseEvent) => {
             <MessageCircle class="h-3.5 w-3.5" />
             <span>WA Teks</span>
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            class="gap-1.5"
-            :disabled="isPrinting"
-            @click="handlePrintClick"
-          >
+          <Button variant="outline" size="sm" class="gap-1.5" :disabled="isPrinting" @click="handlePrintClick">
             <Printer class="h-3.5 w-3.5" />
             <span>{{ isPrinting ? 'Mencetak...' : 'Print' }}</span>
           </Button>
