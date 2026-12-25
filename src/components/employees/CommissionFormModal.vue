@@ -14,6 +14,7 @@ import {
   type CommissionEmployeeLite,
 } from '@/types/commission'
 import { getWibToday } from '@/utils/employeeFormat'
+import { getCommissionPeriodKeyForDate, getCommissionPeriodRange } from '@/utils/commissionPeriod'
 
 const props = defineProps<{
   branchId: BranchId
@@ -60,6 +61,7 @@ const form = reactive({
 
 const isEditing = computed(() => Boolean(props.editingDetail?.id))
 const isOngkirCategory = computed(() => form.category === 'ongkir')
+const computedPeriodLabel = computed(() => getCommissionPeriodRange(form.period_month || props.month).label)
 
 const parsedDistanceKm = computed<number | null>(() => {
   const raw = String(form.distance_km ?? '').replace(',', '.').trim()
@@ -109,8 +111,8 @@ const populateForm = () => {
   form.staff_label = ''
   form.is_pool = false
   form.entry_date = getWibToday()
-  form.period_month = props.month
-  form.period_label = ''
+  form.period_month = getCommissionPeriodKeyForDate(form.entry_date)
+  form.period_label = getCommissionPeriodRange(form.period_month).label
   const defaultCat = props.categories.some((c) => c.code === 'grooming')
     ? 'grooming'
     : props.categories[0]?.code || 'lainnya'
@@ -122,6 +124,13 @@ const populateForm = () => {
   form.commission_amount = 0
   form.notes = ''
 }
+
+watch(() => form.entry_date, (val) => {
+  if (!val || isEditing.value) return
+  const nextKey = getCommissionPeriodKeyForDate(val)
+  form.period_month = nextKey
+  form.period_label = getCommissionPeriodRange(nextKey).label
+})
 
 watch(
   () => [props.editingDetail, props.editingStaffId, props.editingStaffName],
@@ -294,7 +303,7 @@ const submitForm = () => {
 
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <label class="space-y-1 text-xs">
-            <span class="font-medium">Bulan Rekap</span>
+            <span class="font-medium">Periode (Cut-off 20–20)</span>
             <Input
               v-model="form.period_month"
               class="h-9 text-xs"
@@ -439,7 +448,7 @@ const submitForm = () => {
             <Input
               v-model="form.period_label"
               class="h-9 text-xs"
-              placeholder="20 Nov - 20 Des 2026"
+              :placeholder="computedPeriodLabel"
             />
           </label>
           <label class="space-y-1 text-xs">

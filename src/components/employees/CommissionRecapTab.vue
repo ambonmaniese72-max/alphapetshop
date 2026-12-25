@@ -1,33 +1,27 @@
 <script setup lang="ts">
-import { onMounted, ref, toRef, watch } from 'vue'
+import { computed, onMounted, ref, toRef, watch } from 'vue'
 import {
-  ChevronDown,
-  ChevronUp,
+  CalendarRange,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileSpreadsheet,
-  Pencil,
   Plus,
   Settings,
-  Trash2,
   Upload,
   X,
 } from 'lucide-vue-next'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import CommissionSummaryCards from './CommissionSummaryCards.vue'
+import CommissionStaffTable from './CommissionStaffTable.vue'
 import CommissionFormModal from './CommissionFormModal.vue'
 import CommissionCategoryModal from './CommissionCategoryModal.vue'
 import CommissionImportModal from './CommissionImportModal.vue'
 import { useActiveBranch } from '@/composables/useActiveBranch'
 import { useCommissionRecap } from '@/composables/useCommissionRecap'
+import { getCommissionPeriodKeyForDate, shiftPeriodKey } from '@/utils/commissionPeriod'
+import { getWibToday } from '@/utils/employeeFormat'
 import { parseCommissionFile } from '@/utils/commissionExcel'
 import type {
   CommissionAdjustmentPayload,
@@ -42,7 +36,7 @@ const props = defineProps<{
   formatMoney: (val: number) => string
   formatRole: (role: string) => string
   formatDateTime: (iso: string | null) => string
-  getMonthRange: (month: string) => { startIso: string; endIso: string }
+  getMonthRange?: (month: string) => { startIso: string; endIso: string }
   downloadCsv: (rows: (string | number)[][], filename: string) => void
 }>()
 
@@ -51,11 +45,14 @@ const emit = defineEmits<{
 }>()
 
 const { activeBranchId } = useActiveBranch()
-const expandedStaffId = ref<string | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const activeCategoryFilter = ref('all')
 
 const {
   rows,
+  staffCategoryTotals,
+  categoryBreakdown,
+  periodRange,
   categories,
   categoryTableReady,
   loading,
@@ -85,11 +82,13 @@ const {
   branchId: activeBranchId,
   employees: toRef(props, 'employees'),
   month: toRef(props, 'month'),
-  getMonthRange: props.getMonthRange,
   formatRole: props.formatRole,
   formatDateTime: props.formatDateTime,
   downloadCsv: props.downloadCsv,
 })
+
+const currentActivePeriodKey = computed(() => getCommissionPeriodKeyForDate(getWibToday()))
+const isCurrentPeriod = computed(() => props.month === currentActivePeriodKey.value)
 
 const showFormModal = ref(false)
 const editingDetail = ref<CommissionDetail | null>(null)
@@ -102,15 +101,12 @@ const showImportModal = ref(false)
 const parsingFile = ref(false)
 const importResult = ref<ImportParseResult | null>(null)
 
-const toggleExpand = (sid: string) => {
-  expandedStaffId.value = expandedStaffId.value === sid ? null : sid
+const stepPeriod = (delta: number) => {
+  emit('update:month', shiftPeriodKey(props.month, delta))
 }
 
-const onMonthUpdate = (val: string | number) => {
-  const next = String(val || '').trim()
-  if (/^\d{4}-\d{2}$/.test(next) && next !== props.month) {
-    emit('update:month', next)
-  }
+const jumpToCurrentPeriod = () => {
+  emit('update:month', currentActivePeriodKey.value)
 }
 
 const openCreateModal = () => {
@@ -167,7 +163,7 @@ const onDeleteDetail = async (staffName: string, d: CommissionDetail) => {
 const onDeleteBatch = async (code: string, label: string, count: number) => {
   if (
     !window.confirm(
-      `Hapus SEMUA ${count} baris sumber "${label}" di ${currentBranchName.value} bulan ${props.month}?`
+      `Hapus SEMUA ${count} baris sumber "${label}" di ${currentBranchName.value} periode ${periodRange.value.label}?`
     )
   ) {
     return
@@ -219,8 +215,8 @@ const handleConfirmImport = async (payloads: CommissionAdjustmentPayload[]) => {
 }
 
 watch([() => props.month, activeBranchId], () => {
-  expandedStaffId.value = null
-  fetchRecap()
+  activeCategoryFilter.value = 'all'
+  fetchRecap(false)
 })
 
 watch(activeBranchId, () => {
@@ -229,8 +225,8 @@ watch(activeBranchId, () => {
   closeImportModal()
 })
 
-onMounted(fetchRecap)
-defineExpose({ refresh: fetchRecap })
+onMounted(() => fetchRecap(false))
+defineExpose({ refresh: (force = false) => fetchRecap(force) })
 </script>
 
 <template>
@@ -243,13 +239,40 @@ defineExpose({ refresh: fetchRecap })
       @change="onFileSelected"
     />
 
-    <div
-      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2"
-    >
-      <p class="text-xs text-muted-foreground">
-        Outlet aktif: <strong class="text-foreground">{{ currentBranchName }}</strong>
-        — data terisolasi per outlet (ganti outlet lewat sidebar kiri / header atas).
-      </p>
+    <!-- Period Control Bar (Cut-off 20 - 20 WIB) -->
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 rounded-lg border border-border bg-card p-3">
+      <div class="flex items-center gap-2 min-w-0">
+        <CalendarRange class="h-4 w-4 text-primary shrink-0" />
+        <div class="min-w-0">
+          <p class="text-xs font-semibold leading-tight">
+            Periode Cut-off 20–20 ({{ currentBranchName }})
+          </p>
+          <p class="text-[11px] text-muted-foreground">
+            Transaksi tanggal 20 jam 00:00 WIB otomatis masuk periode berikutnya.
+          </p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5 flex-wrap">
+        <Button size="sm" variant="outline" class="h-8 px-2" title="Periode sebelumnya" @click="stepPeriod(-1)">
+          <ChevronLeft class="h-4 w-4" />
+        </Button>
+        <span class="min-w-[175px] text-center text-xs font-semibold px-2.5 py-1.5 rounded-md border border-border bg-muted/40">
+          {{ periodRange.label }}
+        </span>
+        <Button size="sm" variant="outline" class="h-8 px-2" title="Periode berikutnya" @click="stepPeriod(1)">
+          <ChevronRight class="h-4 w-4" />
+        </Button>
+        <Button
+          v-if="!isCurrentPeriod"
+          size="sm"
+          variant="ghost"
+          class="h-8 text-xs text-primary"
+          @click="jumpToCurrentPeriod"
+        >
+          Periode Ini
+        </Button>
+      </div>
     </div>
 
     <div
@@ -265,71 +288,37 @@ defineExpose({ refresh: fetchRecap })
       {{ noticeMsg }}
     </div>
 
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-      <Card>
-        <CardContent class="pt-4">
-          <p class="text-xs text-muted-foreground">Total Item Komisi</p>
-          <p class="text-xl font-semibold mt-0.5">{{ totalItems }} item</p>
-          <p class="text-[11px] text-muted-foreground mt-0.5">
-            Outlet: {{ currentBranchName }}
-          </p>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent class="pt-4">
-          <p class="text-xs text-muted-foreground">Omzet Tercatat (POS + Excel)</p>
-          <p class="text-xl font-semibold mt-0.5">{{ formatMoney(totalSales) }}</p>
-          <p class="text-[11px] text-muted-foreground mt-0.5">
-            Tidak mengubah tabel invoices / Keuangan
-          </p>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent class="pt-4">
-          <p class="text-xs text-muted-foreground">
-            Total Komisi {{ currentBranchName }}
-          </p>
-          <p class="text-xl font-semibold mt-0.5 text-emerald-600 dark:text-emerald-400">
-            {{ formatMoney(totalCommission) }}
-          </p>
-          <p class="text-[11px] text-muted-foreground mt-0.5">
-            POS: {{ formatMoney(totalPosCommission) }} • Manual/Import:
-            {{ formatMoney(totalAdjCommission) }}
-          </p>
-        </CardContent>
-      </Card>
-    </div>
+    <CommissionSummaryCards
+      :branch-name="currentBranchName"
+      :period-label="periodRange.shortLabel"
+      :staff-count="rows.length"
+      :total-items="totalItems"
+      :total-sales="totalSales"
+      :total-pos-commission="totalPosCommission"
+      :total-adj-commission="totalAdjCommission"
+      :total-commission="totalCommission"
+      :category-breakdown="categoryBreakdown"
+      :active-category-filter="activeCategoryFilter"
+      :format-money="formatMoney"
+      @select-category="(code) => (activeCategoryFilter = code)"
+    />
 
     <Card>
-      <CardHeader
-        class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 pb-2"
-      >
+      <CardHeader class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 pb-3">
         <div>
           <CardTitle class="text-base">
-            Rekap Komisi — {{ currentBranchName }}
+            Rincian Komisi per Staf — {{ periodRange.label }}
           </CardTitle>
           <p class="text-xs text-muted-foreground mt-0.5">
-            Kelola komisi manual, kategori custom, kalkulator jarak ongkir,
-            import Excel/CSV, dan export.
+            Sumber: POS otomatis, POS Manual, Admin, dan Import Excel/CSV.
           </p>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <Input
-            :model-value="month"
-            class="w-36 h-8 text-xs"
-            type="month"
-            @update:model-value="onMonthUpdate"
-          />
-          <Button
-            class="gap-1.5 h-8 text-xs"
-            size="sm"
-            variant="outline"
-            @click="showCategoryModal = true"
-          >
-            <Settings class="h-3.5 w-3.5" /> Kategori
-          </Button>
+        <div class="flex flex-wrap items-center gap-1.5">
           <Button class="gap-1.5 h-8 text-xs" size="sm" @click="openCreateModal">
-            <Plus class="h-3.5 w-3.5" /> Tambah
+            <Plus class="h-3.5 w-3.5" /> Tambah Komisi
+          </Button>
+          <Button class="gap-1.5 h-8 text-xs" size="sm" variant="outline" @click="showCategoryModal = true">
+            <Settings class="h-3.5 w-3.5" /> Kategori
           </Button>
           <Button
             :disabled="parsingFile"
@@ -339,7 +328,7 @@ defineExpose({ refresh: fetchRecap })
             @click="triggerFilePick"
           >
             <Upload class="h-3.5 w-3.5" />
-            {{ parsingFile ? 'Membaca...' : 'Import Excel/CSV' }}
+            {{ parsingFile ? 'Membaca...' : 'Import' }}
           </Button>
           <Button
             :disabled="rows.length === 0"
@@ -362,19 +351,14 @@ defineExpose({ refresh: fetchRecap })
         </div>
       </CardHeader>
 
-      <div
-        v-if="availableSources.length > 0"
-        class="px-6 pb-3 flex flex-wrap gap-1.5"
-      >
+      <div v-if="availableSources.length > 0" class="px-6 pb-3 flex flex-wrap gap-1.5">
         <span
           v-for="src in availableSources"
           :key="src.code"
           class="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2.5 py-0.5 text-[11px]"
         >
           <span>{{ src.label }}</span>
-          <span class="text-muted-foreground">
-            ({{ src.count }} baris • {{ formatMoney(src.total) }})
-          </span>
+          <span class="text-muted-foreground">({{ src.count }} • {{ formatMoney(src.total) }})</span>
           <button
             type="button"
             class="text-destructive/80 hover:text-destructive"
@@ -387,202 +371,20 @@ defineExpose({ refresh: fetchRecap })
         </span>
       </div>
 
-      <CardContent class="overflow-x-auto">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead class="w-8"></TableHead>
-              <TableHead>Nama Staf</TableHead>
-              <TableHead class="text-right">Item</TableHead>
-              <TableHead class="text-right">Omzet</TableHead>
-              <TableHead class="text-right">POS</TableHead>
-              <TableHead class="text-right">Manual/Import</TableHead>
-              <TableHead class="text-right">Total Komisi</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            <TableRow v-if="loading">
-              <TableCell
-                class="text-center py-8 text-sm text-muted-foreground"
-                colspan="7"
-              >
-                Memuat rekap komisi...
-              </TableCell>
-            </TableRow>
-
-            <template v-else-if="rows.length > 0">
-              <template v-for="c in rows" :key="c.staff_id">
-                <TableRow
-                  class="cursor-pointer hover:bg-muted/40"
-                  @click="toggleExpand(c.staff_id)"
-                >
-                  <TableCell class="pr-0">
-                    <ChevronUp
-                      v-if="expandedStaffId === c.staff_id"
-                      class="h-4 w-4 text-muted-foreground"
-                    />
-                    <ChevronDown v-else class="h-4 w-4 text-muted-foreground" />
-                  </TableCell>
-                  <TableCell class="font-medium">
-                    {{ c.staff_name }}
-                    <span
-                      v-if="c.is_pool"
-                      class="ml-1.5 inline-flex rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
-                    >
-                      Pool
-                    </span>
-                    <span
-                      v-else-if="c.staff_role"
-                      class="ml-1.5 text-[11px] font-normal text-muted-foreground"
-                    >
-                      ({{ formatRole(c.staff_role) }})
-                    </span>
-                  </TableCell>
-                  <TableCell class="text-right">{{ c.total_count }}</TableCell>
-                  <TableCell class="text-right whitespace-nowrap">
-                    {{ c.total_sales > 0 ? formatMoney(c.total_sales) : '-' }}
-                  </TableCell>
-                  <TableCell class="text-right whitespace-nowrap">
-                    {{
-                      c.pos_commission > 0 ? formatMoney(c.pos_commission) : '-'
-                    }}
-                  </TableCell>
-                  <TableCell class="text-right whitespace-nowrap">
-                    {{
-                      c.adj_commission > 0 ? formatMoney(c.adj_commission) : '-'
-                    }}
-                  </TableCell>
-                  <TableCell
-                    class="text-right font-semibold whitespace-nowrap text-emerald-600 dark:text-emerald-400"
-                  >
-                    {{ formatMoney(c.total_commission) }}
-                  </TableCell>
-                </TableRow>
-
-                <TableRow v-if="expandedStaffId === c.staff_id" class="bg-muted/20">
-                  <TableCell class="p-3" colspan="7">
-                    <div
-                      class="overflow-x-auto rounded-md border border-border bg-background"
-                    >
-                      <table class="w-full text-xs">
-                        <thead class="bg-muted/40 text-muted-foreground">
-                          <tr>
-                            <th class="text-left px-3 py-2 font-medium">Sumber</th>
-                            <th class="text-left px-3 py-2 font-medium">Tanggal</th>
-                            <th class="text-left px-3 py-2 font-medium">Kategori</th>
-                            <th class="text-left px-3 py-2 font-medium">
-                              Keterangan
-                            </th>
-                            <th class="text-right px-3 py-2 font-medium">Item</th>
-                            <th class="text-right px-3 py-2 font-medium">Omzet</th>
-                            <th class="text-right px-3 py-2 font-medium">Rate</th>
-                            <th class="text-right px-3 py-2 font-medium">Komisi</th>
-                            <th class="text-right px-3 py-2 font-medium">Aksi</th>
-                          </tr>
-                        </thead>
-                        <tbody class="divide-y divide-border">
-                          <tr v-for="d in c.details" :key="d.key">
-                            <td class="px-3 py-1.5 whitespace-nowrap">
-                              <span
-                                class="inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium"
-                                :class="
-                                  d.source === 'pos'
-                                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                "
-                              >
-                                {{ d.source_label }}
-                              </span>
-                            </td>
-                            <td class="px-3 py-1.5 whitespace-nowrap">
-                              {{
-                                d.source === 'pos'
-                                  ? formatDateTime(d.paid_at)
-                                  : d.entry_date || d.period_label || month
-                              }}
-                            </td>
-                            <td class="px-3 py-1.5 whitespace-nowrap">
-                              {{
-                                d.source === 'pos'
-                                  ? 'POS'
-                                  : getCategoryLabel(d.category)
-                              }}
-                            </td>
-                            <td class="px-3 py-1.5">{{ d.description }}</td>
-                            <td class="px-3 py-1.5 text-right whitespace-nowrap">
-                              {{ d.item_count }}
-                            </td>
-                            <td class="px-3 py-1.5 text-right whitespace-nowrap">
-                              {{
-                                d.subtotal !== null
-                                  ? formatMoney(d.subtotal)
-                                  : '-'
-                              }}
-                            </td>
-                            <td class="px-3 py-1.5 text-right whitespace-nowrap">
-                              {{
-                                d.commission_rate !== null
-                                  ? `${d.commission_rate}%`
-                                  : '-'
-                              }}
-                            </td>
-                            <td
-                              class="px-3 py-1.5 text-right font-medium whitespace-nowrap text-emerald-600 dark:text-emerald-400"
-                            >
-                              {{ formatMoney(d.commission_amount) }}
-                            </td>
-                            <td class="px-3 py-1.5 text-right whitespace-nowrap">
-                              <div
-                                v-if="d.editable"
-                                class="inline-flex items-center gap-1"
-                              >
-                                <button
-                                  type="button"
-                                  class="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                                  title="Edit"
-                                  @click.stop="
-                                    openEditModal(c.staff_name, c.staff_id, d)
-                                  "
-                                >
-                                  <Pencil class="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  class="rounded p-1 text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
-                                  title="Hapus"
-                                  @click.stop="onDeleteDetail(c.staff_name, d)"
-                                >
-                                  <Trash2 class="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                              <span
-                                v-else
-                                class="text-[10px] text-muted-foreground"
-                              >
-                                Kasir POS
-                              </span>
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              </template>
-            </template>
-
-            <TableRow v-else>
-              <TableCell
-                class="text-center py-8 text-sm text-muted-foreground"
-                colspan="7"
-              >
-                Belum ada data komisi untuk
-                <strong>{{ currentBranchName }}</strong> pada {{ month }}.
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
-      </CardContent>
+      <CommissionStaffTable
+        v-model:active-category-filter="activeCategoryFilter"
+        :rows="rows"
+        :staff-category-totals="staffCategoryTotals"
+        :loading="loading"
+        :period-label="periodRange.label"
+        :branch-name="currentBranchName"
+        :format-money="formatMoney"
+        :format-role="formatRole"
+        :format-date-time="formatDateTime"
+        :get-category-label="getCategoryLabel"
+        @edit="openEditModal"
+        @delete="onDeleteDetail"
+      />
     </Card>
 
     <CommissionFormModal
