@@ -58,3 +58,19 @@ export interface Invoice {
   created_by: string | null
   created_at: string
 }
+
+export type {
+  ClinicQueueRow,
+  MedicalVisitRow,
+  PetProblemRow,
+  VisitVitalsRow,
+  VisitSoapRow,
+  VisitAddendumRow,
+  VisitItemRow,
+  VisitPrescriptionRow,
+  InformedConsentRow,
+  PetVaccinationRow,
+  VisitAttachmentRow,
+  SendVisitToBillingResult,
+} from '@/types/medical'
+

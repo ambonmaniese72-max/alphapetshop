@@ -35,11 +35,17 @@ const { hasRole } = useAuth()
 
 const openMenus = ref<Record<string, boolean>>({
   '/billing': route.path.startsWith('/billing'),
+  '/medical': route.path.startsWith('/medical'),
   inventory: route.path.startsWith('/products') || route.path.startsWith('/inventory'),
   management: route.path.startsWith('/finance') || route.path.startsWith('/employees'),
 })
 
-if (!openMenus.value['/billing'] && !openMenus.value.inventory && !openMenus.value.management) {
+if (
+  !openMenus.value['/billing'] &&
+  !openMenus.value['/medical'] &&
+  !openMenus.value.inventory &&
+  !openMenus.value.management
+) {
   openMenus.value['/billing'] = true
 }
 
@@ -47,6 +53,7 @@ watch(
   () => route.path,
   (p) => {
     if (p.startsWith('/billing')) openMenus.value['/billing'] = true
+    if (p.startsWith('/medical')) openMenus.value['/medical'] = true
     if (p.startsWith('/products') || p.startsWith('/inventory')) openMenus.value.inventory = true
     if (p.startsWith('/finance') || p.startsWith('/employees')) openMenus.value.management = true
   }
@@ -58,6 +65,9 @@ const toggleMenu = (key: string) => {
 
 const isLinkActive = (to: string) => {
   const [pathPart, qs] = to.split('?')
+  if (pathPart === '/medical/exam') {
+    return route.path === '/medical/exam' || route.path.startsWith('/medical/exam/')
+  }
   if (route.path !== pathPart) return false
   if (!qs) return true
   const tab = new URLSearchParams(qs).get('tab')
@@ -83,7 +93,17 @@ const operationNav = computed<NavItem[]>(() => [
       { to: '/billing/history', label: t.value.billingHistory, hint: locale.value === 'en' ? 'Paid & void invoices' : 'Riwayat invoice', icon: History },
     ],
   },
-  { to: '/medical', label: t.value.medical, hint: locale.value === 'en' ? 'Vet visits & clinic meds' : 'Kunjungan dokter & obat', icon: Stethoscope },
+  {
+    to: '/medical',
+    matchPrefix: '/medical',
+    label: t.value.medical,
+    icon: Stethoscope,
+    children: [
+      { to: '/medical/queue', label: t.value.medicalQueue, hint: locale.value === 'en' ? 'Triage & clinic queue' : 'Triage & antrean dokter', icon: ClipboardList },
+      { to: '/medical/exam', label: t.value.medicalExam, hint: locale.value === 'en' ? 'Vitals, SOAP & Rx' : 'Vitals, SOAP & resep', icon: Stethoscope },
+      { to: '/medical/history', label: t.value.medicalHistory, hint: locale.value === 'en' ? 'Cross-branch EMR log' : 'Riwayat medis lintas cabang', icon: History },
+    ],
+  },
   { to: '/grooming', label: t.value.grooming, badge: locale.value === 'en' ? 'Soon' : 'Segera', icon: Scissors },
   { to: '/hotel', label: t.value.hotel, badge: locale.value === 'en' ? 'Soon' : 'Segera', icon: BedDouble },
   { to: '/clients', label: t.value.clients, icon: Users },
